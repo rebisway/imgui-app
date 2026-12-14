@@ -4,6 +4,10 @@ Everything a [Dear ImGui](https://github.com/ocornut/imgui) desktop application 
 
 Français : [README.fr.md](README.fr.md) · API: [docs/api.md](docs/api.md)
 
+![Rondo, a presentation tool built on imgui-app](docs/images/rondo.png)
+
+*[Rondo](https://github.com/rebisway/rondo), a presentation tool built on imgui-app: main window, presenter screen on a second monitor, light and dark themes, screenshots made by the script driver.*
+
 - Windows, Linux, macOS (GLFW + OpenGL 3.3; core 3.2 forward-compatible on macOS).
 - Builds Dear ImGui and its GLFW/OpenGL3 backends itself: link one target.
 - Fonts: several named fonts, a second file merged behind each, system CJK fonts merged automatically.
@@ -28,6 +32,10 @@ target_link_libraries(app PRIVATE imgui_app)
 The example: `cmake -S . -B build -DIMGUI_APP_EXAMPLE=ON`, then `imgui_app_example --script example/demo.txt`.
 
 ## Use
+
+The example (`example/main.cpp`): a window, a button, a counter, played by `example/demo.txt`.
+
+![The example](docs/images/example.png)
 
 ```cpp
 #include "imgui_app.h"

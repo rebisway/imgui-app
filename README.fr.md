@@ -4,6 +4,10 @@ Tout ce qu'une application de bureau [Dear ImGui](https://github.com/ocornut/img
 
 English: [README.md](README.md) · API : [docs/api.fr.md](docs/api.fr.md)
 
+![Rondo, un logiciel de présentation construit sur imgui-app](docs/images/rondo.png)
+
+*[Rondo](https://github.com/rebisway/rondo), un logiciel de présentation construit sur imgui-app : fenêtre principale, écran présentateur sur un second moniteur, thèmes clair et sombre, captures faites par le pilote de script.*
+
 - Windows, Linux, macOS (GLFW + OpenGL 3.3 ; 3.2 core compatible avant sur macOS).
 - Compile Dear ImGui et ses backends GLFW/OpenGL3 : une seule cible à lier.
 - Polices : plusieurs polices nommées, un second fichier fusionné derrière chacune, polices CJK du système fusionnées automatiquement.
@@ -28,6 +32,10 @@ target_link_libraries(app PRIVATE imgui_app)
 L'exemple : `cmake -S . -B build -DIMGUI_APP_EXAMPLE=ON`, puis `imgui_app_example --script example/demo.txt`.
 
 ## Utilisation
+
+L'exemple (`example/main.cpp`) : une fenêtre, un bouton, un compteur, joué par `example/demo.txt`.
+
+![L'exemple](docs/images/example.png)
 
 ```cpp
 #include "imgui_app.h"
