@@ -1,0 +1,8 @@
+# Script played by: imgui_app_example --script example/demo.txt
+wait 3
+click 60 50 3
+wait 2
+shot demo.png
+set 42
+wait 2
+quit
