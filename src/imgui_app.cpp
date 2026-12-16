@@ -432,6 +432,8 @@ namespace imgui_app
 				}
 				const double started = glfwGetTime();
 				glfwPollEvents();
+				if (app)
+					app->before_frame();
 				graphics->new_frame();
 				ImGui_ImplGlfw_NewFrame();
 				if (scripted)
@@ -448,6 +450,8 @@ namespace imgui_app
 				}
 				else
 					graphics->draw(handle, ImGui::GetDrawData(), config.clear_color);
+				if (app)
+					app->after_draw();
 				if (scripted)
 				{
 					bridge.post_frame();							// screenshots are taken here: the frame is drawn, not yet swapped

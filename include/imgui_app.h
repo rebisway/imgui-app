@@ -137,6 +137,10 @@ namespace imgui_app
 		// Work done after each frame and, while it returns true, every millisecond until the next frame (the loop then does not wait
 		// for the vertical blank). False when there is nothing to do.
 		virtual bool background() { return false; }
+		// Each frame: after the events are read and before the interface frame begins / once the frame is drawn and not yet shown
+		// (the picture can be read back here)
+		virtual void before_frame() {}
+		virtual void after_draw() {}
 		// The loop is over, the window and the context still exist
 		virtual void closing() {}
 		// A command of a test script that the library does not know; false when the application does not know it either.
