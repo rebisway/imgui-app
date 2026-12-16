@@ -19,6 +19,8 @@ add_library(imgui_app STATIC
 	src/imgui_app.cpp
 	src/bridge.cpp
 	src/platform.cpp
+	src/render.cpp
+	src/backend_gl.cpp
 	${IMGUI_APP_IMGUI_DIR}/imgui.cpp
 	${IMGUI_APP_IMGUI_DIR}/imgui_draw.cpp
 	${IMGUI_APP_IMGUI_DIR}/imgui_tables.cpp

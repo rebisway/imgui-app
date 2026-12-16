@@ -1,0 +1,319 @@
+// imgui-app - Copyright (C) 2026 Thomas Gourgnier - SPDX-License-Identifier: MIT
+
+// imgui-app - OpenGL 3 backend: context, drawing of ImGui, textures, off-screen targets and reading of the window.
+
+#include "backend.h"
+#include "gl.h"
+#include <GLFW/glfw3.h>
+#include <imgui_impl_glfw.h>
+#include <imgui_impl_opengl3.h>
+#include <algorithm>
+#include <cstring>
+#include <unordered_set>
+
+// Constants above OpenGL 1.1 (the headers of Windows stop there)
+#ifndef APIENTRY
+#define APIENTRY
+#endif
+#ifndef GL_BGRA
+#define GL_BGRA 0x80E1
+#endif
+#ifndef GL_RGBA8
+#define GL_RGBA8 0x8058
+#endif
+#ifndef GL_CLAMP_TO_EDGE
+#define GL_CLAMP_TO_EDGE 0x812F
+#endif
+#ifndef GL_TEXTURE_SWIZZLE_A
+#define GL_TEXTURE_SWIZZLE_A 0x8E45
+#endif
+#ifndef GL_UNPACK_ROW_LENGTH
+#define GL_UNPACK_ROW_LENGTH 0x0CF2
+#endif
+
+namespace imgui_app
+{
+	namespace
+	{
+		constexpr unsigned FRAMEBUFFER = 0x8D40, COLOR_ATTACHMENT0 = 0x8CE0, FRAMEBUFFER_COMPLETE = 0x8CD5, FRAMEBUFFER_BINDING = 0x8CA6;
+		constexpr unsigned TEXTURE_BINDING_2D = 0x8069;
+
+		// OpenGL 3 functions the headers of Windows do not declare, loaded at run time
+		struct Ext
+		{
+			void (APIENTRY* GenFramebuffers)(int, unsigned*) = nullptr;
+			void (APIENTRY* DeleteFramebuffers)(int, const unsigned*) = nullptr;
+			void (APIENTRY* BindFramebuffer)(unsigned, unsigned) = nullptr;
+			void (APIENTRY* FramebufferTexture2D)(unsigned, unsigned, unsigned, unsigned, int) = nullptr;
+			unsigned (APIENTRY* CheckFramebufferStatus)(unsigned) = nullptr;
+			void (APIENTRY* GenerateMipmap)(unsigned) = nullptr;
+			bool framebuffers = false;
+
+			void load()
+			{
+				if (loaded)
+					return;
+				loaded = true;
+				auto get = [](auto& f, const char* name) { f = reinterpret_cast<std::remove_reference_t<decltype(f)>>(glfwGetProcAddress(name)); return f != nullptr; };
+				get(GenerateMipmap, "glGenerateMipmap");
+				framebuffers = get(GenFramebuffers, "glGenFramebuffers") & get(DeleteFramebuffers, "glDeleteFramebuffers")
+					& get(BindFramebuffer, "glBindFramebuffer") & get(FramebufferTexture2D, "glFramebufferTexture2D")
+					& get(CheckFramebufferStatus, "glCheckFramebufferStatus");
+			}
+		private:
+			bool loaded = false;
+		};
+		Ext ext;
+
+		unsigned format_of(render::Format f) { return f == render::Format::BGRA ? GL_BGRA : GL_RGBA; }
+		GLuint id_of(ImTextureID t) { return (GLuint)(uintptr_t)t; }
+
+		// Rows of a picture read from the bottom, turned to start from the top
+		void flip(std::vector<uint8_t>& rgba, int width, int height)
+		{
+			const size_t row = (size_t)width * 4;
+			std::vector<uint8_t> line(row);
+			for (int y = 0; y < height / 2; y++)
+			{
+				uint8_t* a = rgba.data() + y * row;
+				uint8_t* b = rgba.data() + (height - 1 - y) * row;
+				std::copy(a, a + row, line.data());
+				std::copy(b, b + row, a);
+				std::copy(line.data(), line.data() + row, b);
+			}
+		}
+
+		// A texture the size of the picture and a framebuffer drawing into it
+		class GLTarget : public render::Target
+		{
+		public:
+			GLTarget(int width, int height) : _width(width), _height(height)
+			{
+				ext.load();
+				if (!ext.framebuffers || width <= 0 || height <= 0)
+					return;
+				GLint previous_texture = 0, previous_frame = 0;
+				glGetIntegerv(TEXTURE_BINDING_2D, &previous_texture);
+				glGetIntegerv(FRAMEBUFFER_BINDING, &previous_frame);
+				glGenTextures(1, &_texture);
+				glBindTexture(GL_TEXTURE_2D, _texture);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+				glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+				ext.GenFramebuffers(1, &_frame);
+				ext.BindFramebuffer(FRAMEBUFFER, _frame);
+				ext.FramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, GL_TEXTURE_2D, _texture, 0);
+				_valid = ext.CheckFramebufferStatus(FRAMEBUFFER) == FRAMEBUFFER_COMPLETE;
+				ext.BindFramebuffer(FRAMEBUFFER, (unsigned)previous_frame);
+				glBindTexture(GL_TEXTURE_2D, (GLuint)previous_texture);
+			}
+			~GLTarget() override
+			{
+				if (_frame)
+					ext.DeleteFramebuffers(1, &_frame);
+				if (_texture)
+					glDeleteTextures(1, &_texture);
+			}
+			bool valid() const override { return _valid; }
+
+			void draw(ImDrawData* data) override
+			{
+				if (!_valid)
+					return;
+				GLint previous = 0;
+				glGetIntegerv(FRAMEBUFFER_BINDING, &previous);
+				ext.BindFramebuffer(FRAMEBUFFER, _frame);
+				glViewport(0, 0, _width, _height);
+				glDisable(GL_SCISSOR_TEST);
+				glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+				glClear(GL_COLOR_BUFFER_BIT);
+				ImGui_ImplOpenGL3_RenderDrawData(data);
+				ext.BindFramebuffer(FRAMEBUFFER, (unsigned)previous);
+			}
+
+			bool read(std::vector<uint8_t>& rgba) override
+			{
+				if (!_valid)
+					return false;
+				GLint previous = 0;
+				glGetIntegerv(FRAMEBUFFER_BINDING, &previous);
+				ext.BindFramebuffer(FRAMEBUFFER, _frame);
+				rgba.resize((size_t)_width * _height * 4);
+				glPixelStorei(GL_PACK_ALIGNMENT, 4);
+				glReadPixels(0, 0, _width, _height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+				ext.BindFramebuffer(FRAMEBUFFER, (unsigned)previous);
+				flip(rgba, _width, _height);
+				return true;
+			}
+
+			ImTextureID texture() const override { return (ImTextureID)(uintptr_t)_texture; }
+			// OpenGL rows start at the bottom
+			ImVec2 uv0() const override { return ImVec2(0.0f, 1.0f); }
+			ImVec2 uv1() const override { return ImVec2(1.0f, 0.0f); }
+
+		private:
+			int _width, _height;
+			GLuint _texture = 0, _frame = 0;
+			bool _valid = false;
+		};
+
+		class OpenGLBackend : public Backend
+		{
+		public:
+			const char* name() const override { return "OpenGL"; }
+
+			void window_hints() override
+			{
+#ifdef __APPLE__
+				// macOS only gives a core profile of OpenGL when it is asked 3.2 with the forward compatibility
+				glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+				glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
+				glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+				_glsl = "#version 150";
+#else
+				glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+				glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+				_glsl = "#version 130";
+#endif
+				glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+			}
+
+			GLFWwindow* create_window(int width, int height, const char* title, GLFWwindow* main) override
+			{
+				// the hints of the main window still hold: same version and profile; the textures are shared with its context
+				glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+				GLFWwindow* window = glfwCreateWindow(width, height, title, nullptr, main);
+				glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
+				return window;
+			}
+
+			bool init_window(GLFWwindow* window, bool main_window) override
+			{
+				GLFWwindow* previous = glfwGetCurrentContext();
+				glfwMakeContextCurrent(window);
+				glfwSwapInterval(main_window ? 1 : 0);				// the main window waits for the vertical blank, not the others too
+				ImGui_ImplGlfw_InitForOpenGL(window, true);
+				ImGui_ImplOpenGL3_Init(_glsl);
+				if (!main_window)
+					glfwMakeContextCurrent(previous);
+				return true;
+			}
+
+			void shutdown_window(GLFWwindow* window) override
+			{
+				GLFWwindow* previous = glfwGetCurrentContext();
+				glfwMakeContextCurrent(window);
+				ImGui_ImplOpenGL3_Shutdown();						// the textures shared with the main context stay
+				ImGui_ImplGlfw_Shutdown();
+				if (previous && previous != window)
+					glfwMakeContextCurrent(previous);
+			}
+
+			GLFWwindow* make_current(GLFWwindow* window) override
+			{
+				GLFWwindow* previous = glfwGetCurrentContext();
+				glfwMakeContextCurrent(window);
+				return previous;
+			}
+
+			void new_frame() override { ImGui_ImplOpenGL3_NewFrame(); }
+
+			void draw(GLFWwindow* window, ImDrawData* data, const float clear[4]) override
+			{
+				int w, h;
+				glfwGetFramebufferSize(window, &w, &h);
+				glViewport(0, 0, w, h);
+				glClearColor(clear[0], clear[1], clear[2], clear[3]);
+				glClear(GL_COLOR_BUFFER_BIT);
+				ImGui_ImplOpenGL3_RenderDrawData(data);
+			}
+
+			void present(GLFWwindow* window) override { glfwSwapBuffers(window); }
+			void set_vsync(bool on) override { glfwSwapInterval(on ? 1 : 0); }
+
+			bool read_window(GLFWwindow* window, std::vector<uint8_t>& rgba, int& width, int& height) override
+			{
+				glfwGetFramebufferSize(window, &width, &height);
+				if (width <= 0 || height <= 0)
+					return false;
+				rgba.resize((size_t)width * height * 4);
+				glPixelStorei(GL_PACK_ALIGNMENT, 4);
+				glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+				flip(rgba, width, height);
+				return true;
+			}
+
+			ImTextureID create_texture(int width, int height, render::Format format, bool mipmaps, bool opaque, const void* pixels, int stride) override
+			{
+				ext.load();
+				if (width <= 0 || height <= 0)
+					return 0;
+				mipmaps = mipmaps && ext.GenerateMipmap;
+				GLint previous = 0;
+				glGetIntegerv(TEXTURE_BINDING_2D, &previous);
+				GLuint id = 0;
+				glGenTextures(1, &id);
+				glBindTexture(GL_TEXTURE_2D, id);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mipmaps ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+				if (opaque)
+					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
+				glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+				glPixelStorei(GL_UNPACK_ROW_LENGTH, stride > width ? stride : 0);
+				glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, format_of(format), GL_UNSIGNED_BYTE, pixels);
+				glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+				if (mipmaps)
+				{
+					if (pixels)
+						ext.GenerateMipmap(GL_TEXTURE_2D);
+					_mipmapped.insert(id);
+				}
+				glBindTexture(GL_TEXTURE_2D, (GLuint)previous);
+				return (ImTextureID)(uintptr_t)id;
+			}
+
+			void update_texture(ImTextureID texture, int width, int height, render::Format format, const void* pixels, int stride) override
+			{
+				if (!texture || !pixels)
+					return;
+				GLint previous = 0;
+				glGetIntegerv(TEXTURE_BINDING_2D, &previous);
+				glBindTexture(GL_TEXTURE_2D, id_of(texture));
+				glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+				glPixelStorei(GL_UNPACK_ROW_LENGTH, stride > width ? stride : 0);
+				glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, format_of(format), GL_UNSIGNED_BYTE, pixels);
+				glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+				if (_mipmapped.count(id_of(texture)))
+					ext.GenerateMipmap(GL_TEXTURE_2D);
+				glBindTexture(GL_TEXTURE_2D, (GLuint)previous);
+			}
+
+			void destroy_texture(ImTextureID texture) override
+			{
+				if (!texture)
+					return;
+				GLuint id = id_of(texture);
+				_mipmapped.erase(id);
+				glDeleteTextures(1, &id);
+			}
+
+			std::unique_ptr<render::Target> create_target(int width, int height) override
+			{
+				return std::make_unique<GLTarget>(width, height);
+			}
+
+		private:
+			const char* _glsl = "#version 130";			// GLSL version of the shaders of the ImGui backend
+			std::unordered_set<GLuint> _mipmapped;
+		};
+	}
+
+	std::unique_ptr<Backend> make_opengl_backend()
+	{
+		return std::make_unique<OpenGLBackend>();
+	}
+}

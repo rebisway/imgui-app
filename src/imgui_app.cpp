@@ -5,10 +5,9 @@
 #include "imgui_app.h"
 #include "bridge.h"
 #include "imgui_app_platform.h"
-#include "gl.h"
+#include "backend.h"
 #include <GLFW/glfw3.h>
 #include <imgui_impl_glfw.h>
-#include <imgui_impl_opengl3.h>
 #include <cstdio>
 #include <cstdlib>
 #include <utility>
@@ -165,21 +164,17 @@ namespace imgui_app
 		return nullptr;
 	}
 
-	// GLSL version of the shaders of the renderer backend, chosen with the OpenGL version in run()
-	static const char* g_glsl_version = "#version 130";
-
-	// Back buffer of the window whose OpenGL context is current
+	// Back buffer of a window, to a PNG
 	static bool save_back_buffer(GLFWwindow* window, const std::string& png_path)
 	{
-		int w, h;
-		glfwGetFramebufferSize(window, &w, &h);
-		std::vector<unsigned char> pixels((size_t)w * h * 4);
-		glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-		stbi_flip_vertically_on_write(1);
+		int w = 0, h = 0;
+		std::vector<unsigned char> pixels;
+		if (!backend() || !backend()->read_window(window, pixels, w, h))
+			return false;
 		return stbi_write_png(png_path.c_str(), w, h, 4, pixels.data(), w * 4) != 0;
 	}
 
-	// Reads the back buffer (the frame just drawn, before the swap). OpenGL rows start at the bottom, hence the flip.
+	// Reads the back buffer (the frame just drawn, before the swap)
 	bool Window::screenshot(const std::string& png_path) const
 	{
 		return save_back_buffer(_handle, png_path);
@@ -197,14 +192,10 @@ namespace imgui_app
 		if (_handle)
 			return true;
 		ImGuiContext* main_context = ImGui::GetCurrentContext();
-		GLFWwindow* main_gl = glfwGetCurrentContext();
 		ImFontAtlas* atlas = ImGui::GetIO().Fonts;
 		ImFont* default_font = ImGui::GetIO().FontDefault;
 		const ImGuiStyle style = ImGui::GetStyle();
-		// the hints of run() still hold: same OpenGL version and profile; shared objects with the main context
-		glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-		_handle = glfwCreateWindow(width, height, title.c_str(), nullptr, main.handle());
-		glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
+		_handle = backend() ? backend()->create_window(width, height, title.c_str(), main.handle()) : nullptr;
 		if (!_handle)
 			return false;
 		int count = 0;
@@ -232,11 +223,7 @@ namespace imgui_app
 		io.IniFilename = nullptr;
 		io.FontDefault = default_font;
 		ImGui::GetStyle() = style;
-		glfwMakeContextCurrent(_handle);
-		glfwSwapInterval(0);									// the main window waits for the vertical blank, not this one too
-		ImGui_ImplGlfw_InitForOpenGL(_handle, true);
-		ImGui_ImplOpenGL3_Init(g_glsl_version);
-		glfwMakeContextCurrent(main_gl);
+		backend()->init_window(_handle, false);
 		ImGui::SetCurrentContext(main_context);
 		return true;
 	}
@@ -246,13 +233,9 @@ namespace imgui_app
 		if (!_handle)
 			return;
 		ImGuiContext* main_context = ImGui::GetCurrentContext();
-		GLFWwindow* main_gl = glfwGetCurrentContext();
 		ImGui::SetCurrentContext(_context);
-		glfwMakeContextCurrent(_handle);
-		ImGui_ImplOpenGL3_Shutdown();							// the textures shared with the main context stay
-		ImGui_ImplGlfw_Shutdown();
+		backend()->shutdown_window(_handle);					// the textures shared with the main window stay
 		ImGui::DestroyContext(_context);
-		glfwMakeContextCurrent(main_gl);
 		ImGui::SetCurrentContext(main_context == _context ? nullptr : main_context);
 		glfwDestroyWindow(_handle);
 		_handle = nullptr;
@@ -282,33 +265,28 @@ namespace imgui_app
 		if (!_handle)
 			return;
 		ImGuiContext* main_context = ImGui::GetCurrentContext();
-		GLFWwindow* main_gl = glfwGetCurrentContext();
 		ImGui::SetCurrentContext(_context);
 		if (_style)
 		{
 			ImGui::GetStyle() = *_style;
 			_style.reset();
 		}
-		glfwMakeContextCurrent(_handle);
-		ImGui_ImplOpenGL3_NewFrame();
+		GLFWwindow* previous = backend()->make_current(_handle);
+		backend()->new_frame();
 		ImGui_ImplGlfw_NewFrame();
 		ImGui::NewFrame();
 		build();
 		ImGui::Render();
-		int fb_w, fb_h;
-		glfwGetFramebufferSize(_handle, &fb_w, &fb_h);
-		glViewport(0, 0, fb_w, fb_h);
 		const ImVec4 bg = ImGui::GetStyle().Colors[ImGuiCol_WindowBg];
-		glClearColor(bg.x, bg.y, bg.z, 1.0f);
-		glClear(GL_COLOR_BUFFER_BIT);
-		ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+		const float clear[4] = { bg.x, bg.y, bg.z, 1.0f };
+		backend()->draw(_handle, ImGui::GetDrawData(), clear);
 		if (!_shot.empty())
 		{
 			save_back_buffer(_handle, _shot);
 			_shot.clear();
 		}
-		glfwSwapBuffers(_handle);
-		glfwMakeContextCurrent(main_gl);
+		backend()->present(_handle);
+		backend()->make_current(previous);
 		ImGui::SetCurrentContext(main_context);
 	}
 
@@ -335,28 +313,15 @@ namespace imgui_app
 		};
 		if (!glfwInit())
 			return 1;
-#ifdef __APPLE__
-		// macOS only gives a core profile of OpenGL when it is asked 3.2 with the forward compatibility
-		glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-		glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
-		glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
-		const char* const glsl_version = "#version 150";
-		g_glsl_version = glsl_version;
-#else
-		glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-		glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-		const char* const glsl_version = "#version 130";
-		g_glsl_version = glsl_version;
-#endif
-		glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+		std::unique_ptr<Backend> graphics = make_opengl_backend();
+		graphics->window_hints();
 		GLFWwindow* handle = glfwCreateWindow(config.width, config.height, config.title.c_str(), nullptr, nullptr);
 		if (!handle)
 		{
 			glfwTerminate();
 			return 1;
 		}
-		glfwMakeContextCurrent(handle);
-		glfwSwapInterval(1);										// wait for the vertical blank: no busy drawing
+		set_backend(graphics.get(), handle);
 
 		IMGUI_CHECKVERSION();
 		ImGui::CreateContext();
@@ -364,8 +329,7 @@ namespace imgui_app
 		const std::string ini = config.ini_file;				// ImGui keeps the pointer until the context is destroyed
 		io.IniFilename = ini.empty() ? nullptr : ini.c_str();
 		apply_theme(config.theme);
-		ImGui_ImplGlfw_InitForOpenGL(handle, true);
-		ImGui_ImplOpenGL3_Init(glsl_version);
+		graphics->init_window(handle, true);
 
 		int code = 0;
 		{
@@ -393,33 +357,28 @@ namespace imgui_app
 			while (code == 0 && !glfwWindowShouldClose(handle) && !(scripted && bridge.quit_requested()))
 			{
 				glfwPollEvents();
-				ImGui_ImplOpenGL3_NewFrame();
+				graphics->new_frame();
 				ImGui_ImplGlfw_NewFrame();
 				if (scripted)
 					bridge.pre_frame(io);							// after the backend read the real mouse: the script overrides it
 				ImGui::NewFrame();
 				app->frame();
 				ImGui::Render();
-				int fb_w, fb_h;
-				glfwGetFramebufferSize(handle, &fb_w, &fb_h);
-				glViewport(0, 0, fb_w, fb_h);
-				glClearColor(config.clear_color[0], config.clear_color[1], config.clear_color[2], config.clear_color[3]);
-				glClear(GL_COLOR_BUFFER_BIT);
-				ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+				graphics->draw(handle, ImGui::GetDrawData(), config.clear_color);
 				if (scripted)
 				{
 					bridge.post_frame();							// screenshots are taken here: the frame is drawn, not yet swapped
 					if (bridge.finished())
 						break;
 				}
-				glfwSwapBuffers(handle);
+				graphics->present(handle);
 			}
 			app.reset();										// before the context goes: the application may own textures
 		}
 
-		ImGui_ImplOpenGL3_Shutdown();
-		ImGui_ImplGlfw_Shutdown();
+		graphics->shutdown_window(handle);
 		ImGui::DestroyContext();
+		set_backend(nullptr, nullptr);
 		glfwDestroyWindow(handle);
 		glfwTerminate();
 		return code;

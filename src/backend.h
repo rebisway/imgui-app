@@ -1,0 +1,54 @@
+// imgui-app - Copyright (C) 2026 Thomas Gourgnier - SPDX-License-Identifier: MIT
+
+// imgui-app - a graphics backend: everything that depends on the graphics API. The library talks to this interface only.
+
+#pragma once
+#ifndef _IMGUI_APP_BACKEND_H
+#define _IMGUI_APP_BACKEND_H
+
+#include "imgui_app_render.h"
+#include <memory>
+
+struct GLFWwindow;
+
+namespace imgui_app
+{
+	class Backend
+	{
+	public:
+		virtual ~Backend() = default;
+		virtual const char* name() const = 0;
+
+		// GLFW hints to give before the creation of any window
+		virtual void window_hints() = 0;
+		// A window beside the main one, hidden; in OpenGL it shares the textures of `main`. Null if it cannot be created.
+		virtual GLFWwindow* create_window(int width, int height, const char* title, GLFWwindow* main) = 0;
+
+		// Prepares a window made by GLFW (the first one: also the textures); the ImGui context of the window is current
+		virtual bool init_window(GLFWwindow* window, bool main_window) = 0;
+		// The reverse; the ImGui context of the window is current
+		virtual void shutdown_window(GLFWwindow* window) = 0;
+		// Makes the window the one drawn into; returns the previous one
+		virtual GLFWwindow* make_current(GLFWwindow* window) = 0;
+
+		virtual void new_frame() = 0;
+		// Clears the window to `clear` and draws `data`
+		virtual void draw(GLFWwindow* window, ImDrawData* data, const float clear[4]) = 0;
+		virtual void present(GLFWwindow* window) = 0;
+		virtual void set_vsync(bool on) = 0;
+		// What was just drawn into the window, RGBA, rows from the top
+		virtual bool read_window(GLFWwindow* window, std::vector<uint8_t>& rgba, int& width, int& height) = 0;
+
+		virtual ImTextureID create_texture(int width, int height, render::Format format, bool mipmaps, bool opaque, const void* pixels, int stride) = 0;
+		virtual void update_texture(ImTextureID texture, int width, int height, render::Format format, const void* pixels, int stride) = 0;
+		virtual void destroy_texture(ImTextureID texture) = 0;
+		virtual std::unique_ptr<render::Target> create_target(int width, int height) = 0;
+	};
+
+	// The backend in use, made by run(); null outside of it
+	Backend* backend();
+	std::unique_ptr<Backend> make_opengl_backend();
+	void set_backend(Backend* backend, GLFWwindow* main_window);
+}
+
+#endif
