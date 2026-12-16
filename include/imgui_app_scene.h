@@ -12,6 +12,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 #include <imgui.h>
@@ -83,6 +84,14 @@ namespace imgui_app::scene
 	void update_texture(ImTextureID texture, int x, int y, int width, int height, const void* data, int row_length = 0);
 	void destroy_texture(ImTextureID texture);
 
+	// ---- Per-draw state ----
+	// What a draw changes of the bound pipeline; an empty value keeps the pipeline's. The pipeline variants are made on demand and
+	// cached, so a draw can say "as a line strip, with blending" without a pipeline for each combination.
+	struct DrawOptions
+	{
+		std::optional<bool> blend, depth_test, depth_write;
+	};
+
 	// ---- The frame ----
 	// The commands of a frame, given to Application::scene(). They are valid during that call only.
 	class Context
@@ -106,6 +115,15 @@ namespace imgui_app::scene
 		virtual void draw(Buffer buffer, int first, int count) = 0;
 		// Draws vertices which the vertex shader makes from gl_VertexIndex: nothing is read
 		virtual void draw_vertices(int count) = 0;
+		// Like draw(), with another primitive than the pipeline's and some states changed for this draw only
+		virtual void draw_with(Buffer buffer, Primitive primitive, int first, int count, const DrawOptions& state = DrawOptions()) = 0;
+
+		// The uniform block from a struct (std140: a size multiple of 16 bytes)
+		template <class T> void uniforms(const T& value)
+		{
+			static_assert(sizeof(T) % 16 == 0 && sizeof(T) <= 4096, "a std140 block: a size multiple of 16, at most 4096 bytes");
+			set_uniforms(&value, sizeof(T));
+		}
 	};
 }
 

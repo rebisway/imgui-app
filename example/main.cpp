@@ -5,8 +5,11 @@
 #include "imgui_app.h"
 #include <cstdlib>
 #include <cstdio>
+#include <span>
 
 // The interface: a button and a counter
+struct Vertex { float position[2]; float color[3]; };
+
 class Demo : public imgui_app::Application
 {
 public:
@@ -40,22 +43,21 @@ void main() { out_color = vec4(v_color, 1.0) * tint; }
 		desc.attributes = { { 0, sc::AttributeType::Vec2, 0 }, { 1, sc::AttributeType::Vec3, 8 } };
 		desc.stride = 20;
 		_pipeline = sc::create_pipeline(desc);
-		const float vertices[] = { -0.5f, -0.5f, 1, 0, 0,   0.5f, -0.5f, 0, 1, 0,   0.0f, 0.6f, 0, 0, 1 };
-		_buffer = sc::create_buffer(sizeof(vertices), vertices);
+		static const Vertex vertices[] = { { { -0.5f, -0.5f }, { 1, 0, 0 } }, { { 0.5f, -0.5f }, { 0, 1, 0 } }, { { 0.0f, 0.6f }, { 0, 0, 1 } } };
+		_buffer.set(std::span<const Vertex>(vertices));
 	}
 
 	~Demo() override
 	{
-		imgui_app::scene::destroy_buffer(_buffer);
-		imgui_app::scene::destroy_pipeline(_pipeline);
+		imgui_app::scene::destroy_pipeline(_pipeline);		// the buffer frees itself
 	}
 
 	void scene(imgui_app::scene::Context& context) override
 	{
-		const struct { float tint[4]; float angle; float pad[3]; } uniforms = { { 1, 1, 1, 1 }, _count * 0.3f, {} };
+		struct Params { float tint[4]; float angle; float pad[3]; };
 		context.bind_pipeline(_pipeline);
-		context.set_uniforms(&uniforms, sizeof(uniforms));
-		context.draw(_buffer, 0, 3);
+		context.uniforms(Params{ { 1, 1, 1, 1 }, _count * 0.3f, {} });
+		imgui_app::scene::draw(context, _buffer);
 	}
 
 	void frame() override
@@ -79,7 +81,7 @@ void main() { out_color = vec4(v_color, 1.0) * tint; }
 private:
 	int _count = 0;
 	imgui_app::scene::Pipeline _pipeline = 0;
-	imgui_app::scene::Buffer _buffer = 0;
+	imgui_app::scene::VertexBuffer _buffer;
 };
 
 // Standard start: configuration, options of the command line, loop

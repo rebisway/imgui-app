@@ -536,8 +536,17 @@ namespace imgui_app
 
 			void draw(scene::Buffer buffer, int first, int count) override
 			{
+				if (_pipeline)
+					draw_with(buffer, _pipeline->primitive, first, count, scene::DrawOptions());
+			}
+
+			void draw_with(scene::Buffer buffer, scene::Primitive primitive, int first, int count, const scene::DrawOptions& state) override
+			{
 				if (!_pipeline || !buffer || count <= 0)
 					return;
+				if (state.blend) { if (*state.blend) glEnable(GL_BLEND); else glDisable(GL_BLEND); }
+				if (state.depth_test) { if (*state.depth_test) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST); }
+				if (state.depth_write) glDepthMask(*state.depth_write ? GL_TRUE : GL_FALSE);
 				gl_.BindBuffer(ARRAY_BUFFER, (unsigned)buffer);
 				std::set<unsigned> used;
 				for (const scene::Attribute& a : _pipeline->attributes)
@@ -550,7 +559,11 @@ namespace imgui_app
 					if (!used.count(location))
 						gl_.DisableVertexAttribArray(location);
 				_enabled.swap(used);
-				glDrawArrays(primitive_of(_pipeline->primitive), first, count);
+				glDrawArrays(primitive_of(primitive), first, count);
+				// the states go back to those of the pipeline
+				if (state.blend) { if (_pipeline->blend) glEnable(GL_BLEND); else glDisable(GL_BLEND); }
+				if (state.depth_test) { if (_pipeline->depth_test) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST); }
+				if (state.depth_write) glDepthMask(_pipeline->depth_write ? GL_TRUE : GL_FALSE);
 			}
 
 			void draw_vertices(int count) override

@@ -13,6 +13,7 @@
 #include <vector>
 #include <imgui.h>
 #include "imgui_app_scene.h"
+#include "imgui_app_buffer.h"
 
 struct GLFWwindow;
 
