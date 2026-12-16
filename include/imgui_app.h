@@ -51,8 +51,13 @@ namespace imgui_app
 	// to change the theme while running.
 	void apply_theme(const Theme& theme);
 
+	// The graphics API of the window. Auto: Vulkan when the system has it, else OpenGL. A choice that does not start (no driver,
+	// no card) falls back to the other API.
+	enum class Renderer { Auto, OpenGL, Vulkan };
+
 	struct Config
 	{
+		Renderer renderer = Renderer::Auto;		// also --renderer auto|opengl|vulkan, or the environment variable IMGUI_APP_RENDERER
 		Theme theme;
 		std::string title = "imgui-app";
 		int width = 1280, height = 800;
@@ -65,7 +70,7 @@ namespace imgui_app
 		std::function<void(const std::string&)> log;	// diagnostics (missing font...); null = stderr
 	};
 
-	// Fills `config` from --script FILE, --width N, --height N; the other arguments go to `rest` in order.
+	// Fills `config` from --script FILE, --width N, --height N, --renderer NAME; the other arguments go to `rest` in order.
 	void parse_args(int argc, char** argv, Config& config, std::vector<std::string>& rest);
 
 	// The running window, given to the application factory.

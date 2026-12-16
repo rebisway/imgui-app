@@ -21,6 +21,7 @@ add_library(imgui_app STATIC
 	src/platform.cpp
 	src/render.cpp
 	src/backend_gl.cpp
+	src/backend_vk.cpp
 	${IMGUI_APP_IMGUI_DIR}/imgui.cpp
 	${IMGUI_APP_IMGUI_DIR}/imgui_draw.cpp
 	${IMGUI_APP_IMGUI_DIR}/imgui_tables.cpp
@@ -58,6 +59,16 @@ endif()
 if(MSVC)
 	target_compile_options(imgui_app PRIVATE /utf-8 /W3 /wd4244 /wd4267 /wd4996)
 	target_compile_definitions(imgui_app PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
+# Vulkan: Vulkan-Headers and volk (third/vulkan, third/volk) are included; the Vulkan library itself is loaded at run time, so the
+# program still starts, on OpenGL, where it is missing. macOS: MoltenVK is found by volk (libvulkan.dylib or libMoltenVK.dylib).
+option(IMGUI_APP_VULKAN "Build the Vulkan backend" ON)
+if(IMGUI_APP_VULKAN)
+	target_sources(imgui_app PRIVATE third/volk/volk.c ${IMGUI_APP_IMGUI_DIR}/backends/imgui_impl_vulkan.cpp)
+	target_include_directories(imgui_app PRIVATE third/vulkan/include third/volk)
+	target_compile_definitions(imgui_app PRIVATE IMGUI_APP_HAS_VULKAN IMGUI_IMPL_VULKAN_USE_VOLK)
+	target_link_libraries(imgui_app PUBLIC ${CMAKE_DL_LIBS})
 endif()
 
 option(IMGUI_APP_EXAMPLE "Build the example" OFF)

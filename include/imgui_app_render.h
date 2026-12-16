@@ -19,8 +19,10 @@ namespace imgui_app::render
 	// Order of the bytes of a pixel in memory
 	enum class Format { RGBA, BGRA };
 
-	// Name of the graphics API in use: "OpenGL"
+	// Name of the graphics API in use: "OpenGL" or "Vulkan"
 	const char* api_name();
+	// The graphics card or chip in use, when the API tells ("" for OpenGL)
+	std::string device_name();
 
 	// Waits for the vertical blank before showing a frame (the default) or not (as fast as the frames are drawn)
 	void set_vsync(bool on);

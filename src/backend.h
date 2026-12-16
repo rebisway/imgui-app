@@ -7,7 +7,9 @@
 #define _IMGUI_APP_BACKEND_H
 
 #include "imgui_app_render.h"
+#include <functional>
 #include <memory>
+#include <string>
 
 struct GLFWwindow;
 
@@ -18,6 +20,10 @@ namespace imgui_app
 	public:
 		virtual ~Backend() = default;
 		virtual const char* name() const = 0;
+		// The graphics device in use, when the API names one
+		virtual std::string device_name() const { return std::string(); }
+		// Diagnostics; set by run() before anything else
+		std::function<void(const std::string&)> log;
 
 		// GLFW hints to give before the creation of any window
 		virtual void window_hints() = 0;
@@ -48,6 +54,8 @@ namespace imgui_app
 	// The backend in use, made by run(); null outside of it
 	Backend* backend();
 	std::unique_ptr<Backend> make_opengl_backend();
+	// Null when the library was built without Vulkan
+	std::unique_ptr<Backend> make_vulkan_backend();
 	void set_backend(Backend* backend, GLFWwindow* main_window);
 }
 

@@ -8,6 +8,7 @@
 #include "backend.h"
 #include <GLFW/glfw3.h>
 #include <imgui_impl_glfw.h>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <utility>
@@ -290,6 +291,15 @@ namespace imgui_app
 		ImGui::SetCurrentContext(main_context);
 	}
 
+	// auto, opengl or vulkan (any case); anything else keeps `fallback`
+	static Renderer renderer_of(const std::string& name, Renderer fallback)
+	{
+		std::string n = name;
+		for (char& ch : n)
+			ch = (char)std::tolower((unsigned char)ch);
+		return n == "vulkan" ? Renderer::Vulkan : n == "opengl" || n == "gl" ? Renderer::OpenGL : n == "auto" ? Renderer::Auto : fallback;
+	}
+
 	// Options of the driver; everything else is left to the application (for example a file to open)
 	void parse_args(int argc, char** argv, Config& config, std::vector<std::string>& rest)
 	{
@@ -299,6 +309,7 @@ namespace imgui_app
 			if (a == "--script" && n + 1 < argc) config.script = argv[++n];
 			else if (a == "--width" && n + 1 < argc) config.width = std::atoi(argv[++n]);
 			else if (a == "--height" && n + 1 < argc) config.height = std::atoi(argv[++n]);
+			else if (a == "--renderer" && n + 1 < argc) config.renderer = renderer_of(argv[++n], config.renderer);
 			else rest.push_back(a);
 		}
 	}
@@ -313,23 +324,51 @@ namespace imgui_app
 		};
 		if (!glfwInit())
 			return 1;
-		std::unique_ptr<Backend> graphics = make_opengl_backend();
-		graphics->window_hints();
-		GLFWwindow* handle = glfwCreateWindow(config.width, config.height, config.title.c_str(), nullptr, nullptr);
-		if (!handle)
+		// The graphics APIs to try, in order: the first that starts is used (the window is made again for the next one, the hints differ)
+		Renderer wanted = config.renderer;
+		if (const char* env = std::getenv("IMGUI_APP_RENDERER"))
+			wanted = renderer_of(env, wanted);
+		std::vector<std::unique_ptr<Backend>> candidates;
+		if (wanted != Renderer::OpenGL)
+			if (std::unique_ptr<Backend> vulkan = make_vulkan_backend())
+				candidates.push_back(std::move(vulkan));
+		candidates.push_back(make_opengl_backend());			// a Vulkan that does not start must not leave the user without a window
+
+		std::unique_ptr<Backend> graphics;
+		GLFWwindow* handle = nullptr;
+		for (std::unique_ptr<Backend>& candidate : candidates)
+		{
+			candidate->log = log;
+			glfwDefaultWindowHints();
+			candidate->window_hints();
+			GLFWwindow* window = glfwCreateWindow(config.width, config.height, config.title.c_str(), nullptr, nullptr);
+			if (!window)
+			{
+				log(std::string(candidate->name()) + ": the window cannot be created");
+				continue;
+			}
+			IMGUI_CHECKVERSION();
+			ImGui::CreateContext();
+			ImGuiIO& context_io = ImGui::GetIO();
+			context_io.IniFilename = config.ini_file.empty() ? nullptr : config.ini_file.c_str();	// `config` outlives the context
+			apply_theme(config.theme);
+			if (candidate->init_window(window, true))
+			{
+				handle = window;
+				graphics = std::move(candidate);
+				break;
+			}
+			log(std::string(candidate->name()) + ": not available, trying the next graphics API");
+			ImGui::DestroyContext();
+			glfwDestroyWindow(window);
+		}
+		if (!graphics)
 		{
 			glfwTerminate();
 			return 1;
 		}
 		set_backend(graphics.get(), handle);
-
-		IMGUI_CHECKVERSION();
-		ImGui::CreateContext();
 		ImGuiIO& io = ImGui::GetIO();
-		const std::string ini = config.ini_file;				// ImGui keeps the pointer until the context is destroyed
-		io.IniFilename = ini.empty() ? nullptr : ini.c_str();
-		apply_theme(config.theme);
-		graphics->init_window(handle, true);
 
 		int code = 0;
 		{
