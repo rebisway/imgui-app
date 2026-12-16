@@ -68,7 +68,7 @@ endif()
 # program still starts, on OpenGL, where it is missing. macOS: MoltenVK is found by volk (libvulkan.dylib or libMoltenVK.dylib).
 option(IMGUI_APP_VULKAN "Build the Vulkan backend" ON)
 if(IMGUI_APP_VULKAN)
-	target_sources(imgui_app PRIVATE src/vk_memory.cpp third/volk/volk.c ${IMGUI_APP_IMGUI_DIR}/backends/imgui_impl_vulkan.cpp)
+	target_sources(imgui_app PRIVATE src/vk_memory.cpp src/scene_vk.cpp third/volk/volk.c ${IMGUI_APP_IMGUI_DIR}/backends/imgui_impl_vulkan.cpp)
 	target_include_directories(imgui_app PRIVATE third/vulkan/include third/volk third/vma)
 	target_compile_definitions(imgui_app PRIVATE IMGUI_APP_HAS_VULKAN IMGUI_IMPL_VULKAN_USE_VOLK)
 	target_link_libraries(imgui_app PUBLIC ${CMAKE_DL_LIBS})

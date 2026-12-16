@@ -23,6 +23,8 @@ namespace imgui_app
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
 #include "vk_memory.h"
+#include "vk_scene_host.h"
+#include "spirv.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -69,6 +71,8 @@ namespace imgui_app
 			VkSurfaceKHR surface = VK_NULL_HANDLE;
 			VkSwapchainKHR swapchain = VK_NULL_HANDLE;
 			VkRenderPass pass = VK_NULL_HANDLE;
+			VkRenderPass pass_load = VK_NULL_HANDLE;	// the same, which keeps what the scene drew
+			bool scene_drawn = false, readable = false;	// the last frame has a scene; the images of the swapchain can be copied
 			VkExtent2D extent{};
 			int asked_w = 0, asked_h = 0;			// the size of the window the swapchain was made for
 			std::vector<VkImage> images;
@@ -96,7 +100,7 @@ namespace imgui_app
 
 	namespace
 	{
-		struct VulkanBackend : Backend
+		struct VulkanBackend : Backend, vk::SceneHost
 		{
 			const char* name() const override { return "Vulkan"; }
 			std::string device_name() const override { return _device_name; }
@@ -294,6 +298,8 @@ namespace imgui_app
 				for (auto& [id, image] : _images)
 					free_image(image, false);
 				_images.clear();
+				if (_recorder)
+					_recorder->shutdown();					// its buffers and textures are in the allocator
 				_vma.destroy();
 				if (_sampler)
 					vkDestroySampler(_device, _sampler, nullptr);
@@ -533,16 +539,17 @@ namespace imgui_app
 
 			// ---- Render passes and swapchains ----
 
-			VkRenderPass make_pass(VkFormat format, VkImageLayout final_layout)
+			// `load`: the picture is kept (a scene was drawn into it before) instead of cleared
+			VkRenderPass make_pass(VkFormat format, VkImageLayout final_layout, bool load = false)
 			{
 				VkAttachmentDescription color{};
 				color.format = format;
 				color.samples = VK_SAMPLE_COUNT_1_BIT;
-				color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+				color.loadOp = load ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
 				color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 				color.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
 				color.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-				color.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+				color.initialLayout = load ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
 				color.finalLayout = final_layout;
 				VkAttachmentReference reference{ 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
 				VkSubpassDescription subpass{};
@@ -555,6 +562,11 @@ namespace imgui_app
 				dependency.dstSubpass = 0;
 				dependency.srcStageMask = dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
 				dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+				if (load)
+				{
+					dependency.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;		// what the scene wrote
+					dependency.dstAccessMask |= VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
+				}
 				VkRenderPassCreateInfo info{ VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
 				info.attachmentCount = 1;
 				info.pAttachments = &color;
@@ -569,6 +581,8 @@ namespace imgui_app
 
 			void destroy_swapchain_images(Surface& s)
 			{
+				if (_recorder)
+					_recorder->swapchain_changed();					// the framebuffers of the scene hold these views
 				for (VkFramebuffer f : s.framebuffers)
 					vkDestroyFramebuffer(_device, f, nullptr);
 				for (VkImageView v : s.views)
@@ -636,6 +650,10 @@ namespace imgui_app
 				info.imageExtent = extent;
 				info.imageArrayLayers = 1;
 				info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+				// a scene is read back from the image itself (screenshots), where the card allows it
+				s.readable = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+				if (s.readable)
+					info.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 				info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
 				info.preTransform = caps.currentTransform;
 				info.compositeAlpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
@@ -662,6 +680,8 @@ namespace imgui_app
 				vkGetSwapchainImagesKHR(_device, s.swapchain, &n, s.images.data());
 				if (!s.pass)
 					s.pass = make_pass(_format, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+				if (!s.pass_load)
+					s.pass_load = make_pass(_format, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, true);
 				for (VkImage image : s.images)
 				{
 					VkImageViewCreateInfo view{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
@@ -732,6 +752,8 @@ namespace imgui_app
 				}
 				if (s.pass)
 					vkDestroyRenderPass(_device, s.pass, nullptr);
+				if (s.pass_load)
+					vkDestroyRenderPass(_device, s.pass_load, nullptr);
 				if (s.swapchain)
 					vkDestroySwapchainKHR(_device, s.swapchain, nullptr);
 				if (s.surface)
@@ -862,13 +884,18 @@ namespace imgui_app
 				VkCommandBufferBeginInfo begin{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
 				begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 				vkBeginCommandBuffer(f.command, &begin);
+				// the scene of the application first, when there is one: the interface then draws over it instead of clearing
+				bool scene = false;
+				if (_recorder && _recorder->frame_active() && s->context == _main_context)
+					scene = _recorder->record(f.command, s->views[s->image], s->extent, s->frame);
+				s->scene_drawn = scene;
 				VkClearValue value;
 				std::copy(clear, clear + 4, value.color.float32);
 				VkRenderPassBeginInfo pass{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
-				pass.renderPass = s->pass;
+				pass.renderPass = scene ? s->pass_load : s->pass;
 				pass.framebuffer = s->framebuffers[s->image];
 				pass.renderArea.extent = s->extent;
-				pass.clearValueCount = 1;
+				pass.clearValueCount = scene ? 0 : 1;
 				pass.pClearValues = &value;
 				vkCmdBeginRenderPass(f.command, &pass, VK_SUBPASS_CONTENTS_INLINE);
 				ImGui_ImplVulkan_RenderDrawData(data, f.command);
@@ -922,6 +949,95 @@ namespace imgui_app
 			// screenshots of the application are asked
 			bool read_window(GLFWwindow* window, std::vector<uint8_t>& rgba, int& width, int& height) override;
 
+			// ---- The scene layer (scene_vk.cpp) ----
+
+			SceneDevice* scene_device() override
+			{
+				if (!_scene && spirv_available())
+					_scene = vk::make_vk_scene(*this, _recorder);
+				return _scene.get();
+			}
+
+			Surface* main_surface()
+			{
+				for (auto& [window, s] : _surfaces)
+					if (s->context == _main_context)
+						return s.get();
+				return nullptr;
+			}
+
+			vk::HostInfo host_info() override
+			{
+				vk::HostInfo info;
+				info.instance = _instance;
+				info.physical = _physical;
+				info.device = _device;
+				info.queue = _queue;
+				info.family = _family;
+				info.memory = &_vma;
+				info.main_context = _main_context;
+				info.color_format = _format;
+				info.frames_in_flight = frames_in_flight;
+				return info;
+			}
+
+			uint64_t host_submitted() override { return _submitted; }
+
+			int host_frame_slot() override
+			{
+				Surface* s = main_surface();
+				return s ? s->frame : 0;
+			}
+
+			// The frame which used these resources before is over
+			void host_prepare_frame() override
+			{
+				Surface* s = main_surface();
+				if (!s)
+					return;
+				vkWaitForFences(_device, 1, &s->frames[s->frame].fence, VK_TRUE, UINT64_MAX);
+				_vma.collect(completed());
+			}
+
+			void host_draw_frame(ImDrawData* data, const float clear[4]) override
+			{
+				if (Surface* s = main_surface())
+					draw(s->window, data, clear);
+			}
+
+			// The picture of the swapchain as it was just drawn, before it is shown: with a scene it is the only faithful copy
+			bool read_swapchain(Surface& s, std::vector<uint8_t>& rgba, int& width, int& height)
+			{
+				width = (int)s.extent.width;
+				height = (int)s.extent.height;
+				const VkDeviceSize size = (VkDeviceSize)width * height * 4;
+				Buffer buffer;
+				if (!make_buffer(buffer, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::Host::Read))
+					return false;
+				wait_idle();
+				VkCommandBuffer c = begin_once();
+				barrier(c, s.images[s.image], VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 0, 1,
+					VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+				VkBufferImageCopy copy{};
+				copy.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+				copy.imageExtent = { s.extent.width, s.extent.height, 1 };
+				vkCmdCopyImageToBuffer(c, s.images[s.image], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer.buffer, 1, &copy);
+				barrier(c, s.images[s.image], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, 0, 1,
+					VK_ACCESS_TRANSFER_READ_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+				end_once(c);
+				_vma.invalidate(buffer);
+				rgba.assign((const uint8_t*)buffer.map, (const uint8_t*)buffer.map + size);
+				free_buffer(buffer);
+				const bool bgra = _format == VK_FORMAT_B8G8R8A8_UNORM || _format == VK_FORMAT_B8G8R8A8_SRGB;
+				for (size_t i = 0; i + 3 < rgba.size(); i += 4)
+				{
+					if (bgra)
+						std::swap(rgba[i], rgba[i + 2]);
+					rgba[i + 3] = 255;
+				}
+				return true;
+			}
+
 			VkInstance _instance = VK_NULL_HANDLE;
 			VkPhysicalDevice _physical = VK_NULL_HANDLE;
 			VkDevice _device = VK_NULL_HANDLE;
@@ -940,6 +1056,8 @@ namespace imgui_app
 			GLFWwindow* _current = nullptr;
 			bool _vsync = true;
 			bool _reading = false;
+			std::unique_ptr<SceneDevice> _scene;
+			vk::SceneRecorder* _recorder = nullptr;
 		};
 
 		// A picture drawn off screen; its format is the one of the windows so that the pipelines of ImGui fit
@@ -1064,6 +1182,8 @@ namespace imgui_app
 			Surface* s = find(window);
 			if (!s || !s->last_data || _reading)					// drawing the frame again runs the callbacks again: not twice
 				return false;
+			if (s->scene_drawn && s->drawn && s->readable)			// the scene is only in the image of the swapchain
+				return read_swapchain(*s, rgba, width, height);
 			glfwGetFramebufferSize(window, &width, &height);
 			_reading = true;
 			VkTarget target(*this, width, height);
