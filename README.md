@@ -8,7 +8,7 @@ Français : [README.fr.md](README.fr.md) · API: [docs/api.md](docs/api.md)
 
 *[Rondo](https://github.com/rebisway/rondo), a presentation tool built on imgui-app: main window, presenter screen on a second monitor, light and dark themes, screenshots made by the script driver.*
 
-- Windows, Linux, macOS (GLFW + OpenGL 3.3; core 3.2 forward-compatible on macOS).
+- Windows, Linux, macOS (GLFW; Vulkan when the system has it, else OpenGL 3.3, core 3.2 forward-compatible on macOS).
 - Builds Dear ImGui and its GLFW/OpenGL3 backends itself: link one target.
 - Fonts: several named fonts, a second file merged behind each, system CJK fonts merged automatically.
 - Theme: one struct of colours and metrics (dark, rounded, with an accent colour), applied at start or at any time.
@@ -17,7 +17,7 @@ Français : [README.fr.md](README.fr.md) · API: [docs/api.md](docs/api.md)
 
 ## Build
 
-Requires CMake 3.16+ and a C++20 compiler. Dear ImGui 1.92.1 is included (`third/imgui`, GLFW and OpenGL 3 backends only), and so is
+Requires CMake 3.16+ and a C++20 compiler. Dear ImGui 1.92.1 is included (`third/imgui`, GLFW, OpenGL 3 and Vulkan backends only), and so are Vulkan-Headers and volk (`third/vulkan`, `third/volk`; the Vulkan library itself is loaded at run time), and so is
 GLFW 3.3 for Windows (`third/glfw`: headers and a library built for Visual Studio x64). On Linux and macOS, GLFW 3.3+ comes from the
 system package.
 

@@ -38,10 +38,11 @@ Colours (`ImVec4`, RGBA) and metrics of the interface. Defaults: dark background
 | `cjk` | Merge the system Chinese/Japanese/Korean fonts behind each font (default true). |
 | `clear_color` | RGBA background. |
 | `script` | Test script path; empty = interactive. |
+| `renderer` | Graphics API: `Auto` (default), `OpenGL`, `Vulkan`; see below. |
 | `log` | Diagnostics sink; null = stderr. |
 
 ## `void parse_args(int argc, char** argv, Config&, std::vector<std::string>& rest)`
-Reads `--script FILE`, `--width N`, `--height N`; other arguments are appended to `rest`.
+Reads `--script FILE`, `--width N`, `--height N`, `--renderer NAME`; other arguments are appended to `rest`.
 
 ## `class Window`
 - `GLFWwindow* handle() const`
@@ -54,6 +55,24 @@ Reads `--script FILE`, `--width N`, `--height N`; other arguments are appended t
 
 ## `int run(const Config&, const Factory&)`
 `Factory = std::function<std::unique_ptr<Application>(Window&)>`. Creates the window and the ImGui context, loads the fonts, calls the factory (a null result stops with code 1), loops until the window closes or the script quits, destroys the application before the context. Returns the process exit code.
+
+## Graphics API and drawing layer
+Header: `include/imgui_app_render.h`, namespace `imgui_app::render`. The application never calls OpenGL or Vulkan itself: textures, off-screen drawing and reading of the window go through these functions, which act on the main window of `run()` and belong to the thread of the loop.
+
+**Choice of the API.** `Config::renderer` (`Auto`, `OpenGL`, `Vulkan`), `--renderer auto|opengl|vulkan`, or the environment variable `IMGUI_APP_RENDERER` (it wins over the configuration). `Auto` tries Vulkan, then OpenGL. A choice that does not start (no driver, no suitable card) falls back to OpenGL and says so through `Config::log`: the program always gets a window. Vulkan is loaded at run time (volk), so a system without it needs nothing. Build option `IMGUI_APP_VULKAN` (CMake, default ON) leaves the Vulkan backend out. On macOS Vulkan runs through MoltenVK, which must be installed or shipped as `libvulkan.dylib` / `libMoltenVK.dylib`.
+
+| Function | Meaning |
+|---|---|
+| `const char* api_name()` | `"OpenGL"` or `"Vulkan"`. |
+| `std::string device_name()` | The graphics card (Vulkan); empty for OpenGL. |
+| `void set_vsync(bool)` | Wait for the vertical blank (default) or draw as fast as possible. |
+| `ImTextureID create_texture(w, h, Format, mipmaps, opaque, pixels = nullptr, stride = 0)` | A texture from 4-byte pixels, rows from the top (`RGBA` or `BGRA`); `stride` in pixels, 0 = `w`; `pixels` null = empty, to fill with `update_texture`. `mipmaps`: smaller sizes are built; `opaque`: alpha ignored. Returns 0 on failure. |
+| `void update_texture(texture, w, h, Format, pixels, stride = 0)` | Replaces the whole picture (same size and format). |
+| `void destroy_texture(texture)` | Release it before `run()` ends (destroy the application first). |
+| `std::unique_ptr<Target> create_target(w, h)` | A picture drawn off screen. |
+| `bool read_window(rgba, w, h)` | The main window as just drawn, RGBA, rows from the top. In Vulkan the frame is drawn again off screen. |
+
+`Target`: `valid()`; `draw(ImDrawData*)` (cleared to black first; the data is laid out for the size of the target, scale 1); `read(rgba)` (RGBA, rows from the top); `texture()` with `uv0()`, `uv1()` to show it with `AddImage` upright. An `ImDrawData` built by hand needs no `OwnerViewport`. A texture id is 64 bits (an OpenGL name, a Vulkan descriptor): store it as `ImTextureID`, never as `unsigned`.
 
 ## Platform layer
 Header: `include/imgui_app_platform.h`, namespace `imgui_app::platform`. Paths are UTF-8; results use forward slashes. Nothing throws.

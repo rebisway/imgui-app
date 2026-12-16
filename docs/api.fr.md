@@ -38,10 +38,11 @@ Couleurs (`ImVec4`, RGBA) et mesures de l'interface. Par défaut : fond sombre, 
 | `cjk` | Fusionne les polices système chinois/japonais/coréen derrière chaque police (vrai par défaut). |
 | `clear_color` | Fond RGBA. |
 | `script` | Chemin du script de test ; vide = interactif. |
+| `renderer` | API graphique : `Auto` (défaut), `OpenGL`, `Vulkan` ; voir plus bas. |
 | `log` | Destination des diagnostics ; null = stderr. |
 
 ## `void parse_args(int argc, char** argv, Config&, std::vector<std::string>& rest)`
-Lit `--script FICHIER`, `--width N`, `--height N` ; les autres arguments vont dans `rest`.
+Lit `--script FICHIER`, `--width N`, `--height N`, `--renderer NOM` ; les autres arguments vont dans `rest`.
 
 ## `class Window`
 - `GLFWwindow* handle() const`
@@ -54,6 +55,24 @@ Lit `--script FICHIER`, `--width N`, `--height N` ; les autres arguments vont da
 
 ## `int run(const Config&, const Factory&)`
 `Factory = std::function<std::unique_ptr<Application>(Window&)>`. Crée la fenêtre et le contexte ImGui, charge les polices, appelle la fabrique (résultat nul : arrêt avec le code 1), boucle jusqu'à la fermeture de la fenêtre ou `quit`, détruit l'application avant le contexte. Retourne le code de sortie du processus.
+
+## API graphique et couche de dessin
+En-tête : `include/imgui_app_render.h`, espace de noms `imgui_app::render`. L'application n'appelle jamais OpenGL ni Vulkan : textures, dessin hors écran et lecture de la fenêtre passent par ces fonctions, qui agissent sur la fenêtre principale de `run()` et appartiennent au thread de la boucle.
+
+**Choix de l'API.** `Config::renderer` (`Auto`, `OpenGL`, `Vulkan`), `--renderer auto|opengl|vulkan`, ou la variable d'environnement `IMGUI_APP_RENDERER` (elle l'emporte sur la configuration). `Auto` essaie Vulkan, puis OpenGL. Un choix qui ne démarre pas (pas de pilote, pas de carte adaptée) retombe sur OpenGL et le signale par `Config::log` : le programme a toujours une fenêtre. Vulkan est chargé à l'exécution (volk) : un système qui n'en a pas n'a rien à installer. L'option de compilation `IMGUI_APP_VULKAN` (CMake, ON par défaut) écarte le backend Vulkan. Sur macOS, Vulkan passe par MoltenVK, à installer ou à livrer sous le nom `libvulkan.dylib` / `libMoltenVK.dylib`.
+
+| Fonction | Rôle |
+|---|---|
+| `const char* api_name()` | `"OpenGL"` ou `"Vulkan"`. |
+| `std::string device_name()` | La carte graphique (Vulkan) ; vide pour OpenGL. |
+| `void set_vsync(bool)` | Attendre le balayage vertical (par défaut) ou dessiner au plus vite. |
+| `ImTextureID create_texture(l, h, Format, mipmaps, opaque, pixels = nullptr, stride = 0)` | Une texture de pixels de 4 octets, lignes du haut vers le bas (`RGBA` ou `BGRA`) ; `stride` en pixels, 0 = `l` ; `pixels` nul = vide, à remplir par `update_texture`. `mipmaps` : les tailles réduites sont construites ; `opaque` : alpha ignoré. Retourne 0 en cas d'échec. |
+| `void update_texture(texture, l, h, Format, pixels, stride = 0)` | Remplace toute l'image (même taille, même format). |
+| `void destroy_texture(texture)` | À libérer avant la fin de `run()` (détruire d'abord l'application). |
+| `std::unique_ptr<Target> create_target(l, h)` | Une image dessinée hors écran. |
+| `bool read_window(rgba, l, h)` | La fenêtre principale telle qu'elle vient d'être dessinée, RGBA, lignes du haut vers le bas. En Vulkan l'image est redessinée hors écran. |
+
+`Target` : `valid()` ; `draw(ImDrawData*)` (effacée en noir d'abord ; les données sont disposées pour la taille de la cible, échelle 1) ; `read(rgba)` (RGBA, lignes du haut vers le bas) ; `texture()` avec `uv0()`, `uv1()` pour l'afficher à l'endroit avec `AddImage`. Un `ImDrawData` construit à la main n'a pas besoin d'`OwnerViewport`. Un identifiant de texture fait 64 bits (un nom OpenGL, un descripteur Vulkan) : le garder en `ImTextureID`, jamais en `unsigned`.
 
 ## Couche plateforme
 En-tête : `include/imgui_app_platform.h`, espace de noms `imgui_app::platform`. Chemins en UTF-8 ; les résultats utilisent des barres obliques. Rien ne lève d'exception.
