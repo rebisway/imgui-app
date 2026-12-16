@@ -7,6 +7,8 @@
 #include "imgui_app_platform.h"
 #include "backend.h"
 #include <GLFW/glfw3.h>
+#include <chrono>
+#include <thread>
 #include <imgui_impl_glfw.h>
 #include <algorithm>
 #include <cctype>
@@ -315,6 +317,25 @@ namespace imgui_app
 		}
 	}
 
+	// The events of the window reach the application through the user pointer; Dear ImGui's callbacks (installed after these by the
+	// backend) call them as the previous ones
+	namespace
+	{
+		Application* app_of(GLFWwindow* w) { return (Application*)glfwGetWindowUserPointer(w); }
+		void install_callbacks(GLFWwindow* w)
+		{
+			glfwSetFramebufferSizeCallback(w, [](GLFWwindow* w, int a, int b) { if (auto* p = app_of(w)) p->on_framebuffer_size(a, b); });
+			glfwSetCursorPosCallback(w, [](GLFWwindow* w, double x, double y) { if (auto* p = app_of(w)) p->on_cursor_pos(x, y); });
+			glfwSetMouseButtonCallback(w, [](GLFWwindow* w, int b, int a, int m) { if (auto* p = app_of(w)) p->on_mouse_button(b, a, m); });
+			glfwSetScrollCallback(w, [](GLFWwindow* w, double x, double y) { if (auto* p = app_of(w)) p->on_scroll(x, y); });
+			glfwSetCursorEnterCallback(w, [](GLFWwindow* w, int e) { if (auto* p = app_of(w)) p->on_cursor_enter(e != 0); });
+			glfwSetKeyCallback(w, [](GLFWwindow* w, int k, int s, int a, int m) { if (auto* p = app_of(w)) p->on_key(k, s, a, m); });
+			glfwSetCharCallback(w, [](GLFWwindow* w, unsigned int c) { if (auto* p = app_of(w)) p->on_char(c); });
+			glfwSetDropCallback(w, [](GLFWwindow* w, int n, const char** paths) {
+				if (auto* p = app_of(w)) p->on_drop(std::vector<std::string>(paths, paths + n)); });
+		}
+	}
+
 	// Lifetime: GLFW, window, ImGui context and backends are created in this order and released in the reverse order at the end of run().
 	// The application is destroyed first because its destructor may delete GL textures.
 	int run(const Config& config, const Factory& factory)
@@ -350,6 +371,7 @@ namespace imgui_app
 				log(std::string(candidate->name()) + ": the window cannot be created");
 				continue;
 			}
+			install_callbacks(window);								// before the backend, which chains to them
 			IMGUI_CHECKVERSION();
 			ImGui::CreateContext();
 			ImGuiIO& context_io = ImGui::GetIO();
@@ -379,6 +401,7 @@ namespace imgui_app
 			window._handle = handle;
 			load_fonts(config, window, window._fonts, log);
 			std::unique_ptr<Application> app = factory(window);
+			glfwSetWindowUserPointer(handle, app.get());			// the events go to it from now on
 			Bridge bridge;											// the test driver; only used with a script
 			const bool scripted = !config.script.empty();
 			if (!app)
@@ -396,8 +419,16 @@ namespace imgui_app
 
 			// One iteration = one frame: events, the script action of this frame, the interface, drawing, then the swap.
 			// With a script the loop ends when the actions are used up or on `quit`.
-			while (code == 0 && !glfwWindowShouldClose(handle) && !(scripted && bridge.quit_requested()))
+			bool busy = false;
+			while (code == 0 && !(scripted && bridge.quit_requested()))
 			{
+				if (glfwWindowShouldClose(handle))
+				{
+					if (!app || app->close_requested())
+						break;
+					glfwSetWindowShouldClose(handle, GLFW_FALSE);
+				}
+				const double started = glfwGetTime();
 				glfwPollEvents();
 				graphics->new_frame();
 				ImGui_ImplGlfw_NewFrame();
@@ -422,7 +453,24 @@ namespace imgui_app
 						break;
 				}
 				graphics->present(handle);
+				if (app)
+				{
+					const bool was_busy = busy;
+					busy = app->background();
+					if (busy != was_busy)
+						graphics->set_vsync(!busy);
+					while (busy && glfwGetTime() - started < 1.0 / 60)
+					{
+						std::this_thread::sleep_for(std::chrono::milliseconds(1));
+						busy = app->background();
+						if (!busy)
+							graphics->set_vsync(true);
+					}
+				}
 			}
+			if (app)
+				app->closing();
+			glfwSetWindowUserPointer(handle, nullptr);
 			app.reset();										// before the context goes: the application may own textures
 		}
 

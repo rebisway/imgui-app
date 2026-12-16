@@ -123,6 +123,22 @@ namespace imgui_app
 		// Draws the scene behind the interface (Config::scene): called after frame(), the picture is cleared with Config::clear_color and
 		// the depth is cleared; the commands are valid during the call
 		virtual void scene(scene::Context& context) { (void)context; }
+		// The events of the window, given after Dear ImGui has seen them (so io.WantCaptureMouse is already up to date)
+		virtual void on_framebuffer_size(int width, int height) { (void)width; (void)height; }
+		virtual void on_cursor_pos(double x, double y) { (void)x; (void)y; }
+		virtual void on_mouse_button(int button, int action, int mods) { (void)button; (void)action; (void)mods; }
+		virtual void on_scroll(double dx, double dy) { (void)dx; (void)dy; }
+		virtual void on_cursor_enter(bool entered) { (void)entered; }
+		virtual void on_key(int key, int scancode, int action, int mods) { (void)key; (void)scancode; (void)action; (void)mods; }
+		virtual void on_char(unsigned int codepoint) { (void)codepoint; }
+		virtual void on_drop(const std::vector<std::string>& paths) { (void)paths; }
+		// The window is asked to close: false keeps it open
+		virtual bool close_requested() { return true; }
+		// Work done after each frame and, while it returns true, every millisecond until the next frame (the loop then does not wait
+		// for the vertical blank). False when there is nothing to do.
+		virtual bool background() { return false; }
+		// The loop is over, the window and the context still exist
+		virtual void closing() {}
 		// A command of a test script that the library does not know; false when the application does not know it either.
 		virtual bool command(const std::vector<std::string>& args) { (void)args; return false; }
 	};
