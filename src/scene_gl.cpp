@@ -24,7 +24,7 @@ namespace imgui_app
 	{
 		// Constants and functions above OpenGL 1.1 (the headers of Windows stop there)
 		constexpr unsigned VERTEX_SHADER = 0x8B31, FRAGMENT_SHADER = 0x8B30, COMPILE_STATUS = 0x8B81, LINK_STATUS = 0x8B82, INFO_LOG_LENGTH = 0x8B84;
-		constexpr unsigned ARRAY_BUFFER = 0x8892, UNIFORM_BUFFER = 0x8A11, STATIC_DRAW = 0x88E4, DYNAMIC_DRAW = 0x88E8;
+		constexpr unsigned ARRAY_BUFFER = 0x8892, ELEMENT_ARRAY_BUFFER = 0x8893, UNIFORM_BUFFER = 0x8A11, STATIC_DRAW = 0x88E4, DYNAMIC_DRAW = 0x88E8;
 		constexpr unsigned UNIFORM_BUFFER_OFFSET_ALIGNMENT = 0x8A34, TEXTURE0 = 0x84C0, CLAMP_TO_EDGE = 0x812F;
 		constexpr unsigned R32F = 0x822E, RED = 0x1903, RGBA8 = 0x8058, UNPACK_ROW_LENGTH = 0x0CF2, TEXTURE_BINDING_2D = 0x8069;
 		constexpr unsigned ACTIVE_TEXTURE = 0x84E0;
@@ -462,6 +462,14 @@ namespace imgui_app
 				glfwGetFramebufferSize(window, &_width, &_height);
 				gl_.BindVertexArray(_vao);
 				_ring = 0;
+				_stream_cursor = 0;
+				if (_stream)
+				{
+					// a new storage each frame: the frame before may still be read by the card
+					gl_.BindBuffer(ARRAY_BUFFER, _stream);
+					gl_.BufferData(ARRAY_BUFFER, (std::ptrdiff_t)_stream_size, nullptr, DYNAMIC_DRAW);
+					gl_.BindBuffer(ARRAY_BUFFER, 0);
+				}
 				_enabled.clear();
 				glViewport(0, 0, _width, _height);
 				glClearColor(clear[0], clear[1], clear[2], clear[3]);
@@ -534,36 +542,71 @@ namespace imgui_app
 				glBindTexture(GL_TEXTURE_2D, (GLuint)(std::uintptr_t)texture);
 			}
 
-			void draw(scene::Buffer buffer, int first, int count) override
+			void submit(const scene::DrawCall& call) override
 			{
-				if (_pipeline)
-					draw_with(buffer, _pipeline->primitive, first, count, scene::DrawOptions());
-			}
-
-			void draw_with(scene::Buffer buffer, scene::Primitive primitive, int first, int count, const scene::DrawOptions& state) override
-			{
-				if (!_pipeline || !buffer || count <= 0)
+				if (!_pipeline || !call.vertices || call.count <= 0)
 					return;
+				const scene::DrawOptions& state = call.options;
+				const scene::Primitive primitive = call.primitive ? *call.primitive : _pipeline->primitive;
 				if (state.blend) { if (*state.blend) glEnable(GL_BLEND); else glDisable(GL_BLEND); }
 				if (state.depth_test) { if (*state.depth_test) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST); }
 				if (state.depth_write) glDepthMask(*state.depth_write ? GL_TRUE : GL_FALSE);
-				gl_.BindBuffer(ARRAY_BUFFER, (unsigned)buffer);
+				gl_.BindBuffer(ARRAY_BUFFER, (unsigned)call.vertices);
 				std::set<unsigned> used;
 				for (const scene::Attribute& a : _pipeline->attributes)
 				{
 					gl_.EnableVertexAttribArray(a.location);
-					gl_.VertexAttribPointer(a.location, components_of(a.type), GL_FLOAT, 0, (int)_pipeline->stride, (const void*)(std::uintptr_t)a.offset);
+					gl_.VertexAttribPointer(a.location, components_of(a.type), GL_FLOAT, 0, (int)_pipeline->stride, (const void*)(std::uintptr_t)(call.vertex_offset + a.offset));
 					used.insert(a.location);
 				}
 				for (unsigned location : _enabled)
 					if (!used.count(location))
 						gl_.DisableVertexAttribArray(location);
 				_enabled.swap(used);
-				glDrawArrays(primitive_of(primitive), first, count);
+				if (call.indices)
+				{
+					// the binding of the indices belongs to the vertex array, which is the same for all draws
+					gl_.BindBuffer(ELEMENT_ARRAY_BUFFER, (unsigned)call.indices);
+					const bool wide = call.index_type == scene::IndexType::U32;
+					const std::size_t size = wide ? 4 : 2;
+					glDrawElements(primitive_of(primitive), call.count, wide ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT,
+						(const void*)(std::uintptr_t)(call.index_offset + (std::size_t)call.first * size));
+				}
+				else
+					glDrawArrays(primitive_of(primitive), call.first, call.count);
 				// the states go back to those of the pipeline
 				if (state.blend) { if (_pipeline->blend) glEnable(GL_BLEND); else glDisable(GL_BLEND); }
 				if (state.depth_test) { if (_pipeline->depth_test) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST); }
 				if (state.depth_write) glDepthMask(_pipeline->depth_write ? GL_TRUE : GL_FALSE);
+			}
+
+			scene::StreamRange stream(const void* data, std::size_t bytes) override
+			{
+				if (!data || !bytes || !init())
+					return scene::StreamRange();
+				const std::size_t size = (bytes + 15) & ~(std::size_t)15;
+				if (!_stream || _stream_cursor + size > _stream_size)
+				{
+					// the buffer is full or too small: the old storage is given up (the draws already sent keep it) and a new one is made,
+					// larger when one range is bigger than the buffer
+					if (size > _stream_size)
+						_stream_size = std::max(size, _stream_size * 2);
+					if (!_stream)
+						gl_.GenBuffers(1, &_stream);
+					gl_.BindBuffer(ARRAY_BUFFER, _stream);
+					gl_.BufferData(ARRAY_BUFFER, (std::ptrdiff_t)_stream_size, nullptr, DYNAMIC_DRAW);
+					_stream_cursor = 0;
+				}
+				else
+					gl_.BindBuffer(ARRAY_BUFFER, _stream);
+				gl_.BufferSubData(ARRAY_BUFFER, (std::ptrdiff_t)_stream_cursor, (std::ptrdiff_t)bytes, data);
+				gl_.BindBuffer(ARRAY_BUFFER, 0);
+				scene::StreamRange range;
+				range.buffer = _stream;
+				range.offset = _stream_cursor;
+				range.bytes = bytes;
+				_stream_cursor += size;
+				return range;
 			}
 
 			void draw_vertices(int count) override
@@ -583,6 +626,8 @@ namespace imgui_app
 			unsigned _vao = 0, _ubo = 0;
 			int _alignment = 256;
 			std::size_t _ring = 0;
+			unsigned _stream = 0;							// the buffer of the vertices written for one frame
+			std::size_t _stream_size = 1 << 20, _stream_cursor = 0;
 			std::map<scene::Pipeline, scene::PipelineDesc> _pipelines;
 			scene::Pipeline _last_pipeline = 0;
 			const scene::PipelineDesc* _pipeline = nullptr;

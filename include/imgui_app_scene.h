@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 #include <imgui.h>
@@ -92,6 +93,34 @@ namespace imgui_app::scene
 		std::optional<bool> blend, depth_test, depth_write;
 	};
 
+	// ---- Draw calls ----
+	enum class IndexType { U16, U32 };
+
+	// Vertices written for one frame (Context::stream): a part of a buffer which the library owns. The range is valid until the end
+	// of the frame; the vertex pointer of the draw is moved to its start.
+	struct StreamRange
+	{
+		Buffer buffer = 0;
+		std::size_t offset = 0;							// bytes from the start of the buffer
+		std::size_t bytes = 0;
+		std::size_t count = 0;							// vertices, when it was made from a span
+		explicit operator bool() const { return buffer != 0; }
+	};
+
+	// A draw, in full. The helpers of Context and of imgui_app_buffer.h fill it; a graphics API only has to understand this.
+	struct DrawCall
+	{
+		Buffer vertices = 0;
+		std::size_t vertex_offset = 0;					// bytes: where the first vertex of the buffer is (a stream range)
+		Buffer indices = 0;								// 0: not indexed
+		IndexType index_type = IndexType::U32;
+		std::size_t index_offset = 0;					// bytes
+		std::optional<Primitive> primitive;				// empty: the pipeline's
+		int first = 0;									// first vertex, or first index
+		int count = 0;
+		DrawOptions options;
+	};
+
 	// ---- The frame ----
 	// The commands of a frame, given to Application::scene(). They are valid during that call only.
 	class Context
@@ -111,12 +140,40 @@ namespace imgui_app::scene
 		virtual void set_uniforms(const void* data, std::size_t bytes) = 0;
 		// The texture read by the sampler of this binding (0 = none)
 		virtual void bind_texture(int binding, ImTextureID texture) = 0;
-		// Draws `count` vertices from vertex `first` of the buffer, laid out as the pipeline says
-		virtual void draw(Buffer buffer, int first, int count) = 0;
+		// Draws what `call` says with the bound pipeline
+		virtual void submit(const DrawCall& call) = 0;
 		// Draws vertices which the vertex shader makes from gl_VertexIndex: nothing is read
 		virtual void draw_vertices(int count) = 0;
+		// Copies vertices into the buffer of the frame (valid until the end of the frame: nothing to free, nothing to keep). For what is
+		// made again at each frame (a cursor, a selection): no buffer to keep, resize or update.
+		virtual StreamRange stream(const void* data, std::size_t bytes) = 0;
+		template <class T> StreamRange stream(std::span<const T> vertices)
+		{
+			StreamRange range = stream(vertices.data(), vertices.size_bytes());
+			range.count = range ? vertices.size() : 0;
+			return range;
+		}
+
+		// Draws `count` vertices from vertex `first` of the buffer, laid out as the pipeline says
+		void draw(Buffer buffer, int first, int count)
+		{
+			DrawCall call;
+			call.vertices = buffer;
+			call.first = first;
+			call.count = count;
+			submit(call);
+		}
 		// Like draw(), with another primitive than the pipeline's and some states changed for this draw only
-		virtual void draw_with(Buffer buffer, Primitive primitive, int first, int count, const DrawOptions& state = DrawOptions()) = 0;
+		void draw_with(Buffer buffer, Primitive primitive, int first, int count, const DrawOptions& options = DrawOptions())
+		{
+			DrawCall call;
+			call.vertices = buffer;
+			call.primitive = primitive;
+			call.first = first;
+			call.count = count;
+			call.options = options;
+			submit(call);
+		}
 
 		// The uniform block from a struct (std140: a size multiple of 16 bytes)
 		template <class T> void uniforms(const T& value)

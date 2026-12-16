@@ -4,6 +4,7 @@
 
 #include "imgui_app.h"
 #include <cstdlib>
+#include <cstdint>
 #include <cstdio>
 #include <span>
 
@@ -45,6 +46,11 @@ void main() { out_color = vec4(v_color, 1.0) * tint; }
 		_pipeline = sc::create_pipeline(desc);
 		static const Vertex vertices[] = { { { -0.5f, -0.5f }, { 1, 0, 0 } }, { { 0.5f, -0.5f }, { 0, 1, 0 } }, { { 0.0f, 0.6f }, { 0, 0, 1 } } };
 		_buffer.set(std::span<const Vertex>(vertices));
+		// a small square beside the triangle, from four vertices and six indices
+		static const Vertex square[] = { { { 0.60f, -0.90f }, { 1, 1, 0 } }, { { 0.90f, -0.90f }, { 0, 1, 1 } }, { { 0.90f, -0.60f }, { 1, 0, 1 } }, { { 0.60f, -0.60f }, { 1, 1, 1 } } };
+		static const std::uint16_t order[] = { 0, 1, 2, 0, 2, 3 };
+		_square.set(std::span<const Vertex>(square));
+		_order.set(std::span<const std::uint16_t>(order));
 	}
 
 	~Demo() override
@@ -58,6 +64,11 @@ void main() { out_color = vec4(v_color, 1.0) * tint; }
 		context.bind_pipeline(_pipeline);
 		context.uniforms(Params{ { 1, 1, 1, 1 }, _count * 0.3f, {} });
 		imgui_app::scene::draw(context, _buffer);
+		imgui_app::scene::draw_indexed(context, _square, _order);
+		// a line made again at each frame: nothing to keep
+		const float x = -0.9f + 0.1f * (float)(_count % 10);
+		const Vertex line[] = { { { x, 0.5f }, { 1, 1, 1 } }, { { x + 0.3f, 0.3f }, { 1, 0.5f, 0 } } };
+		imgui_app::scene::draw(context, context.stream(std::span<const Vertex>(line)), imgui_app::scene::Primitive::Lines);
 	}
 
 	void frame() override
@@ -81,7 +92,8 @@ void main() { out_color = vec4(v_color, 1.0) * tint; }
 private:
 	int _count = 0;
 	imgui_app::scene::Pipeline _pipeline = 0;
-	imgui_app::scene::VertexBuffer _buffer;
+	imgui_app::scene::VertexBuffer _buffer, _square;
+	imgui_app::scene::IndexBuffer _order;
 };
 
 // Standard start: configuration, options of the command line, loop
