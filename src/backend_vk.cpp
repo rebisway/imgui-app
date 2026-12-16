@@ -22,6 +22,7 @@ namespace imgui_app
 #include <GLFW/glfw3.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
+#include "vk_memory.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -36,18 +37,13 @@ namespace imgui_app
 	{
 		constexpr int frames_in_flight = 2;
 
-		struct Buffer
-		{
-			VkBuffer buffer = VK_NULL_HANDLE;
-			VkDeviceMemory memory = VK_NULL_HANDLE;
-			void* map = nullptr;
-		};
+		using Buffer = vk::Buffer;
 
 		// A picture in video memory, with its view and, when ImGui draws it, its descriptor
 		struct Image
 		{
 			VkImage image = VK_NULL_HANDLE;
-			VkDeviceMemory memory = VK_NULL_HANDLE;
+			VmaAllocation allocation = nullptr;
 			VkImageView view = VK_NULL_HANDLE;
 			VkDescriptorSet set = VK_NULL_HANDLE;
 			VkFormat format = VK_FORMAT_UNDEFINED;
@@ -63,6 +59,7 @@ namespace imgui_app
 			VkCommandBuffer command = VK_NULL_HANDLE;
 			VkFence fence = VK_NULL_HANDLE;
 			VkSemaphore acquired = VK_NULL_HANDLE;
+			uint64_t serial = 0;						// number of the last submit of the frame, see completed()
 		};
 
 		// What one window owns
@@ -241,7 +238,11 @@ namespace imgui_app
 				}
 				volkLoadDevice(_device);
 				vkGetDeviceQueue(_device, _family, 0, &_queue);
-				vkGetPhysicalDeviceMemoryProperties(_physical, &_memory);
+				if (!_vma.create(_instance, _physical, _device, _api_version))
+				{
+					note("Vulkan: cannot start the memory allocator");
+					return false;
+				}
 
 				VkCommandPoolCreateInfo pool{ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
 				pool.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -265,6 +266,7 @@ namespace imgui_app
 				for (auto& [id, image] : _images)
 					free_image(image, false);
 				_images.clear();
+				_vma.destroy();
 				if (_sampler)
 					vkDestroySampler(_device, _sampler, nullptr);
 				if (_once_pool)
@@ -280,46 +282,13 @@ namespace imgui_app
 
 			// ---- Memory, buffers, one-shot commands ----
 
-			uint32_t memory_type(uint32_t bits, VkMemoryPropertyFlags wanted) const
+			// Staging and read-back buffers; the memory comes from the allocator
+			bool make_buffer(Buffer& b, VkDeviceSize size, VkBufferUsageFlags usage, vk::Host host)
 			{
-				for (uint32_t i = 0; i < _memory.memoryTypeCount; i++)
-					if ((bits & (1u << i)) && (_memory.memoryTypes[i].propertyFlags & wanted) == wanted)
-						return i;
-				return UINT32_MAX;
+				return _vma.create_buffer(b, size, usage, host);
 			}
 
-			bool make_buffer(Buffer& b, VkDeviceSize size, VkBufferUsageFlags usage)
-			{
-				VkBufferCreateInfo info{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
-				info.size = size;
-				info.usage = usage;
-				info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-				if (vkCreateBuffer(_device, &info, nullptr, &b.buffer) != VK_SUCCESS)
-					return false;
-				VkMemoryRequirements need;
-				vkGetBufferMemoryRequirements(_device, b.buffer, &need);
-				VkMemoryAllocateInfo alloc{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
-				alloc.allocationSize = need.size;
-				alloc.memoryTypeIndex = memory_type(need.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-				if (alloc.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(_device, &alloc, nullptr, &b.memory) != VK_SUCCESS
-					|| vkBindBufferMemory(_device, b.buffer, b.memory, 0) != VK_SUCCESS || vkMapMemory(_device, b.memory, 0, size, 0, &b.map) != VK_SUCCESS)
-				{
-					free_buffer(b);
-					return false;
-				}
-				return true;
-			}
-
-			void free_buffer(Buffer& b)
-			{
-				if (b.map)
-					vkUnmapMemory(_device, b.memory);
-				if (b.buffer)
-					vkDestroyBuffer(_device, b.buffer, nullptr);
-				if (b.memory)
-					vkFreeMemory(_device, b.memory, nullptr);
-				b = Buffer();
-			}
+			void free_buffer(Buffer& b) { _vma.destroy_buffer(b); }
 
 			VkCommandBuffer begin_once()
 			{
@@ -382,19 +351,8 @@ namespace imgui_app
 				info.usage = usage;
 				info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 				info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-				if (vkCreateImage(_device, &info, nullptr, &im.image) != VK_SUCCESS)
+				if (!_vma.create_image(info, im.image, im.allocation))
 					return false;
-				VkMemoryRequirements need;
-				vkGetImageMemoryRequirements(_device, im.image, &need);
-				VkMemoryAllocateInfo alloc{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
-				alloc.allocationSize = need.size;
-				alloc.memoryTypeIndex = memory_type(need.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-				if (alloc.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(_device, &alloc, nullptr, &im.memory) != VK_SUCCESS
-					|| vkBindImageMemory(_device, im.image, im.memory, 0) != VK_SUCCESS)
-				{
-					free_image(im, false);
-					return false;
-				}
 				VkImageViewCreateInfo view{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
 				view.image = im.image;
 				view.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -410,6 +368,7 @@ namespace imgui_app
 				return true;
 			}
 
+			// At once: nothing in flight may use it
 			void free_image(Image& im, bool with_set)
 			{
 				if (with_set && im.set)
@@ -417,24 +376,43 @@ namespace imgui_app
 				free_buffer(im.staging);
 				if (im.view)
 					vkDestroyImageView(_device, im.view, nullptr);
-				if (im.image)
-					vkDestroyImage(_device, im.image, nullptr);
-				if (im.memory)
-					vkFreeMemory(_device, im.memory, nullptr);
+				_vma.destroy_image(im.image, im.allocation);
 				im = Image();
+			}
+
+			// Once the frames in flight are over; the owner may let go of it at any time
+			void release_image(Image im)
+			{
+				ImGuiContext* main = _main_context;
+				_vma.defer(_submitted, [this, im, main]() mutable {
+					MainContext scope(main);						// the descriptors are in the context of the main window
+					free_image(im, true);
+				});
+			}
+
+			// The submits whose frames are over: what was released before the last of them may be freed
+			uint64_t completed()
+			{
+				uint64_t done = _submitted;
+				for (auto& [window, surface] : _surfaces)
+					for (const Frame& f : surface->frames)
+						if (f.serial && vkGetFenceStatus(_device, f.fence) == VK_NOT_READY)
+							done = std::min(done, f.serial - 1);
+				return done;
 			}
 
 			// The pixels into the image, with its smaller sizes when it has some; the image ends readable by shaders
 			bool upload(Image& im, const void* pixels, int stride)
 			{
 				const VkDeviceSize size = (VkDeviceSize)im.width * im.height * 4;
-				if (pixels && !im.staging.buffer && !make_buffer(im.staging, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT))
+				if (pixels && !im.staging.buffer && !make_buffer(im.staging, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, vk::Host::Write))
 					return false;
 				if (pixels)
 				{
 					const int pitch = stride > im.width ? stride : im.width;
 					for (int y = 0; y < im.height; y++)
 						std::memcpy((uint8_t*)im.staging.map + (size_t)y * im.width * 4, (const uint8_t*)pixels + (size_t)y * pitch * 4, (size_t)im.width * 4);
+					_vma.flush(im.staging);
 				}
 				VkCommandBuffer c = begin_once();
 				barrier(c, im.image, VK_IMAGE_LAYOUT_UNDEFINED, pixels ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -519,9 +497,7 @@ namespace imgui_app
 				const auto it = _images.find(texture);
 				if (it == _images.end())
 					return;
-				wait_idle();										// a frame in flight may still read it
-				MainContext scope(_main_context);
-				free_image(it->second, true);
+				release_image(std::move(it->second));				// a frame in flight may still read it
 				_images.erase(it);
 			}
 
@@ -806,6 +782,7 @@ namespace imgui_app
 				if (!s)
 					return;
 				vkDeviceWaitIdle(_device);
+				_vma.collect_all();								// the descriptors it frees need the renderer of ImGui
 				ImGui_ImplVulkan_Shutdown();
 				ImGui_ImplGlfw_Shutdown();
 				destroy_surface(*s);
@@ -843,6 +820,7 @@ namespace imgui_app
 						return;
 				Frame& f = s->frames[s->frame];
 				vkWaitForFences(_device, 1, &f.fence, VK_TRUE, UINT64_MAX);
+				_vma.collect(completed());
 				VkResult r = vkAcquireNextImageKHR(_device, s->swapchain, UINT64_MAX, f.acquired, VK_NULL_HANDLE, &s->image);
 				if (r == VK_ERROR_OUT_OF_DATE_KHR)
 				{
@@ -877,6 +855,7 @@ namespace imgui_app
 				submit.pCommandBuffers = &f.command;
 				submit.signalSemaphoreCount = 1;
 				submit.pSignalSemaphores = &s->rendered[s->image];
+				f.serial = ++_submitted;
 				check_result(vkQueueSubmit(_queue, 1, &submit, f.fence));
 				s->drawn = true;
 				if (r == VK_SUBOPTIMAL_KHR)
@@ -922,7 +901,8 @@ namespace imgui_app
 			uint32_t _family = 0, _api_version = VK_API_VERSION_1_0;
 			VkCommandPool _once_pool = VK_NULL_HANDLE;
 			VkSampler _sampler = VK_NULL_HANDLE;
-			VkPhysicalDeviceMemoryProperties _memory{};
+			vk::Memory _vma;
+			uint64_t _submitted = 0;							// submits of frames so far
 			VkFormat _format = VK_FORMAT_UNDEFINED;
 			VkColorSpaceKHR _color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
 			std::string _device_name;
@@ -964,13 +944,19 @@ namespace imgui_app
 			{
 				if (!_b._device)
 					return;
-				_b.wait_idle();
-				if (_frame)
-					vkDestroyFramebuffer(_b._device, _frame, nullptr);
-				if (_pass)
-					vkDestroyRenderPass(_b._device, _pass, nullptr);
-				VulkanBackend::MainContext scope(_b._main_context);
-				_b.free_image(_image, true);
+				// a frame in flight cannot read it (it is not in the windows), but its descriptor may be in a list of ImGui
+				VulkanBackend* b = &_b;
+				const VkFramebuffer frame = _frame;
+				const VkRenderPass pass = _pass;
+				Image image = _image;
+				_b._vma.defer(_b._submitted, [b, frame, pass, image]() mutable {
+					if (frame)
+						vkDestroyFramebuffer(b->_device, frame, nullptr);
+					if (pass)
+						vkDestroyRenderPass(b->_device, pass, nullptr);
+					VulkanBackend::MainContext scope(b->_main_context);
+					b->free_image(image, true);
+				});
 			}
 
 			bool valid() const override { return _valid; }
@@ -1003,7 +989,7 @@ namespace imgui_app
 					return false;
 				const VkDeviceSize size = (VkDeviceSize)_width * _height * 4;
 				Buffer buffer;
-				if (!_b.make_buffer(buffer, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT))
+				if (!_b.make_buffer(buffer, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::Host::Read))
 					return false;
 				VkCommandBuffer c = _b.begin_once();
 				_b.barrier(c, _image.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, 0, 1,
@@ -1015,6 +1001,7 @@ namespace imgui_app
 				_b.barrier(c, _image.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 1,
 					VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 				_b.end_once(c);
+				_b._vma.invalidate(buffer);
 				rgba.assign((const uint8_t*)buffer.map, (const uint8_t*)buffer.map + size);
 				_b.free_buffer(buffer);
 				if (_b._format == VK_FORMAT_B8G8R8A8_UNORM || _b._format == VK_FORMAT_B8G8R8A8_SRGB)

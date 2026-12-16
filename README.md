@@ -17,7 +17,7 @@ Français : [README.fr.md](README.fr.md) · API: [docs/api.md](docs/api.md)
 
 ## Build
 
-Requires CMake 3.16+ and a C++20 compiler. Dear ImGui 1.92.1 is included (`third/imgui`, GLFW, OpenGL 3 and Vulkan backends only), and so are Vulkan-Headers and volk (`third/vulkan`, `third/volk`; the Vulkan library itself is loaded at run time), and so is
+Requires CMake 3.16+ and a C++20 compiler. Dear ImGui 1.92.1 is included (`third/imgui`, GLFW, OpenGL 3 and Vulkan backends only), and so are Vulkan-Headers and volk (`third/vulkan`, `third/volk`; the Vulkan library itself is loaded at run time), and the memory allocator VMA (`third/vma`, MIT), and so is
 GLFW 3.3 for Windows (`third/glfw`: headers and a library built for Visual Studio x64). On Linux and macOS, GLFW 3.3+ comes from the
 system package.
 
