@@ -29,6 +29,7 @@ namespace imgui_app::vk
 		constexpr int max_frames = 3;
 		constexpr int sampler_bindings = 8;						// textures a draw can read (set 1, bindings 0 to 7)
 		constexpr std::size_t uniform_max = 4096;				// the biggest uniform block (the range of its descriptor)
+		constexpr VkBufferUsageFlags stream_usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
 		const scene::Buffer stream_id = 1;						// the buffer of the vertices of the frame, whose real name changes each frame
 
 		constexpr VkDeviceSize align_up(VkDeviceSize value, VkDeviceSize alignment) { return (value + alignment - 1) / alignment * alignment; }
@@ -103,7 +104,8 @@ namespace imgui_app::vk
 		// A command of the frame, listed by the application and recorded later
 		struct Op
 		{
-			enum Kind { Pipeline, Uniforms, Texture, Viewport, ClearDepth, Draw, DrawVertices } kind = Draw;
+			enum Kind { Pipeline, Uniforms, Texture, Viewport, ClearDepth, ClearColor, Draw, DrawVertices } kind = Draw;
+			float color[4] = {};						// ClearColor
 			scene::DrawCall call;					// Draw
 			scene::Pipeline pipeline = 0;			// Pipeline
 			VkDeviceSize uniform_offset = 0;		// Uniforms
@@ -454,7 +456,7 @@ namespace imgui_app::vk
 				{
 					f.ready = true;
 					grow(f.uniforms, f.uniform_size, f.uniform_cursor, 256 * 1024 + uniform_max, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-					grow(f.stream, f.stream_size, f.stream_cursor, 1 << 20, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+					grow(f.stream, f.stream_size, f.stream_cursor, 1 << 20, stream_usage);
 					grow(f.arena, f.arena_size, f.arena_cursor, 4 << 20, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
 					VkDescriptorSetAllocateInfo alloc{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
 					alloc.descriptorPool = _uniform_pool;
@@ -600,7 +602,7 @@ namespace imgui_app::vk
 					return scene::StreamRange();
 				FrameResources& f = current();
 				const VkDeviceSize at = align_up(f.stream_cursor, 16);
-				grow(f.stream, f.stream_size, f.stream_cursor, at + bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+				grow(f.stream, f.stream_size, f.stream_cursor, at + bytes, stream_usage);
 				if (!f.stream.map || at + bytes > f.stream_size)
 					return scene::StreamRange();
 				std::memcpy((uint8_t*)f.stream.map + at, data, bytes);
@@ -779,6 +781,14 @@ namespace imgui_app::vk
 			}
 
 			void clear_depth() override { Op op; op.kind = Op::ClearDepth; _ops.push_back(op); }
+
+			void clear_color(float r, float g, float b, float a) override
+			{
+				Op op;
+				op.kind = Op::ClearColor;
+				op.color[0] = r, op.color[1] = g, op.color[2] = b, op.color[3] = a;
+				_ops.push_back(op);
+			}
 
 			void bind_pipeline(scene::Pipeline pipeline) override
 			{
@@ -1244,6 +1254,14 @@ namespace imgui_app::vk
 					{
 						VkClearAttachment attachment{ VK_IMAGE_ASPECT_DEPTH_BIT, 0, {} };
 						attachment.clearValue.depthStencil = { 1.0f, 0 };
+						const VkClearRect rect{ { { 0, 0 }, extent }, 0, 1 };
+						vkCmdClearAttachments(c, 1, &attachment, 1, &rect);
+						break;
+					}
+					case Op::ClearColor:
+					{
+						VkClearAttachment attachment{ VK_IMAGE_ASPECT_COLOR_BIT, 0, {} };
+						std::copy(op.color, op.color + 4, attachment.clearValue.color.float32);
 						const VkClearRect rect{ { { 0, 0 }, extent }, 0, 1 };
 						vkCmdClearAttachments(c, 1, &attachment, 1, &rect);
 						break;

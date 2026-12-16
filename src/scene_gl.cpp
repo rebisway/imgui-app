@@ -501,6 +501,12 @@ namespace imgui_app
 			int height() const override { return _height; }
 			void viewport(int x, int y, int w, int h) override { glViewport(x, y, w, h); }
 
+			void clear_color(float r, float g, float b, float a) override
+			{
+				glClearColor(r, g, b, a);
+				glClear(GL_COLOR_BUFFER_BIT);
+			}
+
 			void clear_depth() override
 			{
 				glDepthMask(GL_TRUE);

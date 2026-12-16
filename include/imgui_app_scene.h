@@ -134,6 +134,8 @@ namespace imgui_app::scene
 		virtual void viewport(int x, int y, int width, int height) = 0;
 		// Clears the depth (the colour is cleared by run() with Config::clear_color)
 		virtual void clear_depth() = 0;
+		// Fills the whole picture (not only the viewport) with a colour
+		virtual void clear_color(float r, float g, float b, float a) = 0;
 		// Everything after this uses the pipeline
 		virtual void bind_pipeline(Pipeline pipeline) = 0;
 		// The content of the uniform block of the program, at most 4096 bytes; it is copied

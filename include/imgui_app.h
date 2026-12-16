@@ -83,9 +83,13 @@ namespace imgui_app
 		GLFWwindow* handle() const { return _handle; }
 		ImFont* font(const std::string& name) const;			// null when not loaded
 		bool screenshot(const std::string& png_path) const;		// current framebuffer to a PNG
+		// Builds, draws and shows one frame at once, outside the loop (a start screen while the application loads). `build` runs between
+		// NewFrame and Render; the picture is cleared with `clear`. The events are not read.
+		void draw_now(const std::function<void()>& build, const float clear[4]);
 	private:
 		friend int run(const Config&, const std::function<std::unique_ptr<class Application>(Window&)>&);
 		GLFWwindow* _handle = nullptr;
+		bool _scene = false;
 		std::vector<std::pair<std::string, ImFont*>> _fonts;
 	};
 

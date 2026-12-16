@@ -186,6 +186,27 @@ namespace imgui_app
 		return save_back_buffer(_handle, png_path);
 	}
 
+	void Window::draw_now(const std::function<void()>& build, const float clear[4])
+	{
+		Backend* graphics = backend();
+		if (!graphics || !_handle)
+			return;
+		graphics->new_frame();
+		ImGui_ImplGlfw_NewFrame();
+		ImGui::NewFrame();
+		build();
+		ImGui::Render();
+		if (_scene)
+		{
+			SceneDevice* device = graphics->scene_device();
+			device->begin(_handle, clear);
+			device->draw_ui(_handle, ImGui::GetDrawData());
+		}
+		else
+			graphics->draw(_handle, ImGui::GetDrawData(), clear);
+		graphics->present(_handle);
+	}
+
 	int SecondWindow::monitor_count()
 	{
 		int count = 0;
@@ -401,6 +422,7 @@ namespace imgui_app
 		{
 			Window window;
 			window._handle = handle;
+			window._scene = config.scene;
 			load_fonts(config, window, window._fonts, log);
 			std::unique_ptr<Application> app = factory(window);
 			glfwSetWindowUserPointer(handle, app.get());			// the events go to it from now on
