@@ -22,6 +22,7 @@ add_library(imgui_app STATIC
 	src/render.cpp
 	src/scene.cpp
 	src/scene_gl.cpp
+	src/spirv.cpp
 	src/backend_gl.cpp
 	src/backend_vk.cpp
 	${IMGUI_APP_IMGUI_DIR}/imgui.cpp
@@ -67,10 +68,29 @@ endif()
 # program still starts, on OpenGL, where it is missing. macOS: MoltenVK is found by volk (libvulkan.dylib or libMoltenVK.dylib).
 option(IMGUI_APP_VULKAN "Build the Vulkan backend" ON)
 if(IMGUI_APP_VULKAN)
-	target_sources(imgui_app PRIVATE third/volk/volk.c ${IMGUI_APP_IMGUI_DIR}/backends/imgui_impl_vulkan.cpp)
-	target_include_directories(imgui_app PRIVATE third/vulkan/include third/volk)
+	target_sources(imgui_app PRIVATE src/vk_memory.cpp third/volk/volk.c ${IMGUI_APP_IMGUI_DIR}/backends/imgui_impl_vulkan.cpp)
+	target_include_directories(imgui_app PRIVATE third/vulkan/include third/volk third/vma)
 	target_compile_definitions(imgui_app PRIVATE IMGUI_APP_HAS_VULKAN IMGUI_IMPL_VULKAN_USE_VOLK)
 	target_link_libraries(imgui_app PUBLIC ${CMAKE_DL_LIBS})
+
+	# glslang compiles the GLSL of the scene layer to SPIR-V at run time (the OpenGL backend does not need it). It is downloaded and built
+	# with the library (CMake 3.16+, git and network at the configuration); IMGUI_APP_GLSLANG=OFF leaves it out, and the scene layer
+	# is then only on OpenGL.
+	option(IMGUI_APP_GLSLANG "Compile shaders to SPIR-V with glslang (scene layer on Vulkan)" ON)
+	if(IMGUI_APP_GLSLANG)
+		include(FetchContent)
+		set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
+		set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
+		set(ENABLE_GLSLANG_BINARIES OFF CACHE BOOL "" FORCE)
+		set(ENABLE_CTEST OFF CACHE BOOL "" FORCE)
+		set(BUILD_EXTERNAL OFF CACHE BOOL "" FORCE)
+		set(GLSLANG_TESTS OFF CACHE BOOL "" FORCE)
+		set(SKIP_GLSLANG_INSTALL ON CACHE BOOL "" FORCE)
+		FetchContent_Declare(glslang GIT_REPOSITORY https://github.com/KhronosGroup/glslang.git GIT_TAG 16.7.0 GIT_SHALLOW TRUE)
+		FetchContent_MakeAvailable(glslang)
+		target_link_libraries(imgui_app PRIVATE glslang SPIRV)
+		target_compile_definitions(imgui_app PRIVATE IMGUI_APP_HAS_GLSLANG)
+	endif()
 endif()
 
 option(IMGUI_APP_EXAMPLE "Build the example" OFF)
