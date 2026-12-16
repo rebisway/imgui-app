@@ -7,6 +7,7 @@
 #define _IMGUI_APP_BACKEND_H
 
 #include "imgui_app_render.h"
+#include "imgui_app_scene.h"
 #include <functional>
 #include <memory>
 #include <string>
@@ -15,6 +16,8 @@ struct GLFWwindow;
 
 namespace imgui_app
 {
+	class SceneDevice;
+
 	class Backend
 	{
 	public:
@@ -49,9 +52,33 @@ namespace imgui_app
 		virtual void update_texture(ImTextureID texture, int width, int height, render::Format format, const void* pixels, int stride) = 0;
 		virtual void destroy_texture(ImTextureID texture) = 0;
 		virtual std::unique_ptr<render::Target> create_target(int width, int height) = 0;
+
+		// The scene layer; null when this graphics API cannot draw a scene (Config::scene then leaves it out of the choice)
+		virtual SceneDevice* scene_device() { return nullptr; }
 	};
 
 	// The backend in use, made by run(); null outside of it
+	// The objects of the scene layer (imgui_app_scene.h); the same functions as there, one backend each
+	class SceneDevice
+	{
+	public:
+		virtual ~SceneDevice() = default;
+		virtual scene::Program create_program(const std::string& vertex, const std::string& fragment, std::string* error) = 0;
+		virtual void destroy_program(scene::Program program) = 0;
+		virtual scene::Pipeline create_pipeline(const scene::PipelineDesc& desc) = 0;
+		virtual void destroy_pipeline(scene::Pipeline pipeline) = 0;
+		virtual scene::Buffer create_buffer(std::size_t bytes, const void* data, bool dynamic) = 0;
+		virtual void update_buffer(scene::Buffer buffer, std::size_t offset, std::size_t bytes, const void* data) = 0;
+		virtual void destroy_buffer(scene::Buffer buffer) = 0;
+		virtual ImTextureID create_texture(int width, int height, scene::TextureFormat format, scene::Filter filter, scene::Wrap wrap, bool mipmaps, const void* data) = 0;
+		virtual void update_texture(ImTextureID texture, int x, int y, int width, int height, const void* data, int row_length) = 0;
+		virtual void destroy_texture(ImTextureID texture) = 0;
+		// Starts the frame of the window: viewport on the whole picture, colour and depth cleared. The commands are valid until draw_ui().
+		virtual scene::Context* begin(GLFWwindow* window, const float clear[4]) = 0;
+		// Draws the interface over the scene
+		virtual void draw_ui(GLFWwindow* window, ImDrawData* data) = 0;
+	};
+
 	Backend* backend();
 	std::unique_ptr<Backend> make_opengl_backend();
 	// Null when the library was built without Vulkan

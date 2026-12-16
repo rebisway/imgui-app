@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include <imgui.h>
+#include "imgui_app_scene.h"
 
 struct GLFWwindow;
 
@@ -59,6 +60,7 @@ namespace imgui_app
 	{
 		Renderer renderer = Renderer::Auto;		// also --renderer auto|opengl|vulkan, or the environment variable IMGUI_APP_RENDERER
 		Theme theme;
+		bool scene = false;						// the application draws a scene (Application::scene()): only the graphics APIs which can are tried
 		std::string title = "imgui-app";
 		int width = 1280, height = 800;
 		std::string ini_file;					// ImGui layout file; empty = none
@@ -117,6 +119,9 @@ namespace imgui_app
 	public:
 		virtual ~Application() = default;
 		virtual void frame() = 0;										// builds the interface, called between NewFrame and Render
+		// Draws the scene behind the interface (Config::scene): called after frame(), the picture is cleared with Config::clear_color and
+		// the depth is cleared; the commands are valid during the call
+		virtual void scene(scene::Context& context) { (void)context; }
 		// A command of a test script that the library does not know; false when the application does not know it either.
 		virtual bool command(const std::vector<std::string>& args) { (void)args; return false; }
 	};

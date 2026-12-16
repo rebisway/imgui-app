@@ -20,6 +20,8 @@ add_library(imgui_app STATIC
 	src/bridge.cpp
 	src/platform.cpp
 	src/render.cpp
+	src/scene.cpp
+	src/scene_gl.cpp
 	src/backend_gl.cpp
 	src/backend_vk.cpp
 	${IMGUI_APP_IMGUI_DIR}/imgui.cpp

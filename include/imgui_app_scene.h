@@ -1,0 +1,112 @@
+// imgui-app - Copyright (C) 2026 Thomas Gourgnier - SPDX-License-Identifier: MIT
+
+// imgui-app - scene layer: the application draws its own 2D and 3D content (shaders, vertex buffers, textures) behind the ImGui
+// interface, the same whatever the graphics API. Nothing here names OpenGL or Vulkan: the objects are made up front (programs,
+// pipelines, buffers, textures) and the frame only binds them and draws, which both APIs can do.
+// The functions work on the main window of run(), from the thread of the loop. A scene is drawn only when Config::scene is set;
+// the graphics APIs which cannot draw one are then left out of the choice.
+
+#pragma once
+#ifndef _IMGUI_APP_SCENE_H
+#define _IMGUI_APP_SCENE_H
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+#include <imgui.h>
+
+namespace imgui_app::scene
+{
+	// Objects are named by a number; 0 is "none".
+	using Program = std::uintptr_t;
+	using Pipeline = std::uintptr_t;
+	using Buffer = std::uintptr_t;
+
+	// ---- Shaders ----
+	// Source in the dialect of Vulkan GLSL (#version 450), which the OpenGL backend adapts to its GLSL. Rules of the dialect:
+	//  - the vertex inputs have a location: layout(location = 0) in vec2 position;
+	//  - the stages are linked by name; locations of the varyings and of the fragment output are free (a single output);
+	//  - one uniform block, set 0 binding 0: layout(set = 0, binding = 0, std140) uniform Params { ... };
+	//    the application fills it with set_uniforms() from a struct which follows the std140 layout;
+	//  - textures: layout(set = 1, binding = N) uniform sampler2D name;   (N = the unit given to bind_texture)
+	//  - the index of the vertex is gl_VertexIndex.
+	// Returns 0 and the log of the compiler in `error` on failure.
+	Program create_program(const std::string& vertex_source, const std::string& fragment_source, std::string* error = nullptr);
+	void destroy_program(Program program);
+
+	// ---- Pipelines ----
+	enum class Primitive { Points, Lines, LineStrip, Triangles, TriangleStrip };
+	enum class AttributeType { Float, Vec2, Vec3, Vec4 };
+
+	struct Attribute
+	{
+		std::uint32_t location = 0;						// the location of the input in the vertex shader
+		AttributeType type = AttributeType::Vec3;
+		std::uint32_t offset = 0;						// bytes from the start of a vertex
+	};
+
+	// All the state of a draw. A pipeline is made once and bound many times.
+	struct PipelineDesc
+	{
+		Program program = 0;
+		Primitive primitive = Primitive::Triangles;
+		std::vector<Attribute> attributes;				// empty: the vertices come from gl_VertexIndex
+		std::uint32_t stride = 0;						// bytes between two vertices of the vertex buffer
+		bool blend = false;								// source alpha over the picture
+		bool depth_test = false;
+		bool depth_write = true;
+	};
+	Pipeline create_pipeline(const PipelineDesc& desc);
+	void destroy_pipeline(Pipeline pipeline);
+
+	// ---- Buffers ----
+	// Vertex data. `dynamic`: it is changed often (update_buffer each frame).
+	Buffer create_buffer(std::size_t bytes, const void* data, bool dynamic = false);
+	void update_buffer(Buffer buffer, std::size_t offset, std::size_t bytes, const void* data);
+	void destroy_buffer(Buffer buffer);
+
+	// ---- Textures ----
+	// A texture is an ImTextureID: it can be drawn by ImGui (AddImage) as well as read by a shader.
+	enum class TextureFormat
+	{
+		RGBA8,											// 4 bytes per pixel, rows from the top
+		R32F											// one float per pixel (a map of heights read with texelFetch)
+	};
+	enum class Filter { Nearest, Linear };
+	enum class Wrap { Clamp, Repeat };
+
+	// `data` may be null (zeros). `mipmaps`: smaller sizes are built (RGBA8, Linear only). Returns 0 on failure.
+	ImTextureID create_texture(int width, int height, TextureFormat format, Filter filter, Wrap wrap, bool mipmaps, const void* data = nullptr);
+	// Replaces a rectangle. `data` points to its first pixel; `row_length` is the number of pixels between two rows of the source
+	// (the width of the whole map when the rectangle is a part of it; 0 = `width`)
+	void update_texture(ImTextureID texture, int x, int y, int width, int height, const void* data, int row_length = 0);
+	void destroy_texture(ImTextureID texture);
+
+	// ---- The frame ----
+	// The commands of a frame, given to Application::scene(). They are valid during that call only.
+	class Context
+	{
+	public:
+		virtual ~Context() = default;
+		// Size of the picture of the window in pixels
+		virtual int width() const = 0;
+		virtual int height() const = 0;
+		// The area drawn into, in pixels, origin at the bottom left. Set to the whole window at the start of the frame.
+		virtual void viewport(int x, int y, int width, int height) = 0;
+		// Clears the depth (the colour is cleared by run() with Config::clear_color)
+		virtual void clear_depth() = 0;
+		// Everything after this uses the pipeline
+		virtual void bind_pipeline(Pipeline pipeline) = 0;
+		// The content of the uniform block of the program, at most 4096 bytes; it is copied
+		virtual void set_uniforms(const void* data, std::size_t bytes) = 0;
+		// The texture read by the sampler of this binding (0 = none)
+		virtual void bind_texture(int binding, ImTextureID texture) = 0;
+		// Draws `count` vertices from vertex `first` of the buffer, laid out as the pipeline says
+		virtual void draw(Buffer buffer, int first, int count) = 0;
+		// Draws vertices which the vertex shader makes from gl_VertexIndex: nothing is read
+		virtual void draw_vertices(int count) = 0;
+	};
+}
+
+#endif

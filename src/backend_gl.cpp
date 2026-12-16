@@ -4,6 +4,7 @@
 
 #include "backend.h"
 #include "gl.h"
+#include "scene_gl.h"
 #include <GLFW/glfw3.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
@@ -172,10 +173,12 @@ namespace imgui_app
 				glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
 				glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
 				_glsl = "#version 150";
+				_scene_glsl = "#version 150";
 #else
 				glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
 				glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
 				_glsl = "#version 130";
+				_scene_glsl = "#version 330 core";
 #endif
 				glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 			}
@@ -228,6 +231,13 @@ namespace imgui_app
 				glClearColor(clear[0], clear[1], clear[2], clear[3]);
 				glClear(GL_COLOR_BUFFER_BIT);
 				ImGui_ImplOpenGL3_RenderDrawData(data);
+			}
+
+			SceneDevice* scene_device() override
+			{
+				if (!_scene)
+					_scene = make_gl_scene(_scene_glsl);
+				return _scene.get();
 			}
 
 			void present(GLFWwindow* window) override { glfwSwapBuffers(window); }
@@ -308,6 +318,8 @@ namespace imgui_app
 
 		private:
 			const char* _glsl = "#version 130";			// GLSL version of the shaders of the ImGui backend
+			const char* _scene_glsl = "#version 330 core";	// the one of the shaders of the scene layer
+			std::unique_ptr<SceneDevice> _scene;
 			std::unordered_set<GLuint> _mipmapped;
 		};
 	}

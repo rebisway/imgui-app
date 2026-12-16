@@ -8,6 +8,7 @@
 #include "backend.h"
 #include <GLFW/glfw3.h>
 #include <imgui_impl_glfw.h>
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -333,6 +334,8 @@ namespace imgui_app
 			if (std::unique_ptr<Backend> vulkan = make_vulkan_backend())
 				candidates.push_back(std::move(vulkan));
 		candidates.push_back(make_opengl_backend());			// a Vulkan that does not start must not leave the user without a window
+		if (config.scene)
+			candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [](const std::unique_ptr<Backend>& b) { return !b->scene_device(); }), candidates.end());
 
 		std::unique_ptr<Backend> graphics;
 		GLFWwindow* handle = nullptr;
@@ -403,7 +406,15 @@ namespace imgui_app
 				ImGui::NewFrame();
 				app->frame();
 				ImGui::Render();
-				graphics->draw(handle, ImGui::GetDrawData(), config.clear_color);
+				if (config.scene)
+				{
+					SceneDevice* device = graphics->scene_device();
+					if (scene::Context* context = device->begin(handle, config.clear_color))
+						app->scene(*context);
+					device->draw_ui(handle, ImGui::GetDrawData());
+				}
+				else
+					graphics->draw(handle, ImGui::GetDrawData(), config.clear_color);
 				if (scripted)
 				{
 					bridge.post_frame();							// screenshots are taken here: the frame is drawn, not yet swapped
