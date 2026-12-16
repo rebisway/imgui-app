@@ -113,6 +113,34 @@ namespace imgui_app
 
 			void note(const std::string& message) { if (log) log(message); }
 
+			// "Card (driver, version)": the name of the card with what identifies the driver, for the About window and the bug reports
+			static std::string describe(VkPhysicalDevice card, const VkPhysicalDeviceProperties& properties)
+			{
+				std::string driver;
+				// the name of the driver is a Vulkan 1.2 feature of the device
+				if (properties.apiVersion >= VK_API_VERSION_1_2 && vkGetPhysicalDeviceProperties2)
+				{
+					VkPhysicalDeviceDriverProperties driver_properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+					VkPhysicalDeviceProperties2 all{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+					all.pNext = &driver_properties;
+					vkGetPhysicalDeviceProperties2(card, &all);
+					driver = driver_properties.driverName;
+					if (driver_properties.driverInfo[0])
+						driver += std::string(" ") + driver_properties.driverInfo;
+				}
+				if (driver.empty())
+				{
+					const uint32_t v = properties.driverVersion;
+					char text[48];
+					if (properties.vendorID == 0x10DE)			// NVIDIA packs 10 + 8 + 8 + 6 bits
+						std::snprintf(text, sizeof text, "%u.%u.%u.%u", v >> 22, (v >> 14) & 0xFF, (v >> 6) & 0xFF, v & 0x3F);
+					else
+						std::snprintf(text, sizeof text, "%u.%u.%u", VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v), VK_API_VERSION_PATCH(v));
+					driver = std::string("driver ") + text;
+				}
+				return std::string(properties.deviceName) + " (" + driver + ")";
+			}
+
 			// ---- Instance and device ----
 
 			bool create_device()
@@ -208,7 +236,7 @@ namespace imgui_app
 						best = score;
 						_physical = card;
 						_family = family;
-						_device_name = properties.deviceName;
+						_device_name = describe(card, properties);
 						portability = subset;
 					}
 				}

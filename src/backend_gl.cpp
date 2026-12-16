@@ -164,6 +164,15 @@ namespace imgui_app
 		{
 		public:
 			const char* name() const override { return "OpenGL"; }
+			// The renderer and the version the driver reports, once the context is current
+			std::string device_name() const override
+			{
+				const char* renderer = (const char*)glGetString(GL_RENDERER);
+				const char* version = (const char*)glGetString(GL_VERSION);
+				if (!renderer)
+					return std::string();
+				return std::string(renderer) + (version ? std::string(" (") + version + ")" : std::string());
+			}
 
 			void window_hints() override
 			{
