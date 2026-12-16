@@ -155,7 +155,9 @@ namespace imgui_app
 		// The first font that loaded is the default of the interface
 		if (!loaded.empty())
 			io.FontDefault = loaded.front().second;
-		io.Fonts->Build();
+#ifndef IMGUI_DISABLE_OBSOLETE_FUNCTIONS
+		io.Fonts->Build();										// newer versions build the atlas by themselves
+#endif
 		(void)window;
 	}
 

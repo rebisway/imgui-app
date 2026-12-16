@@ -510,7 +510,7 @@ namespace imgui_app
 				}
 				{
 					MainContext scope(_main_context);
-					im.set = ImGui_ImplVulkan_AddTexture(_sampler, im.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+					im.set = IMGUI_APP_ADD_TEXTURE(_sampler, im.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 				}
 				const ImTextureID id = (ImTextureID)im.set;
 				_images[id] = im;
@@ -805,10 +805,15 @@ namespace imgui_app
 				init.Device = _device;
 				init.QueueFamily = _family;
 				init.Queue = _queue;
+#if IMGUI_VERSION_NUM >= 19230
+				init.PipelineInfoMain.RenderPass = s->pass;
+				init.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+#else
 				init.RenderPass = s->pass;
+				init.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+#endif
 				init.MinImageCount = 2;
 				init.ImageCount = (uint32_t)s->images.size();
-				init.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
 				init.DescriptorPoolSize = main_window ? 4096 : 64;			// the textures of the pictures take one each
 				init.CheckVkResultFn = check_result;
 				if (!ImGui_ImplVulkan_Init(&init))
@@ -1082,7 +1087,7 @@ namespace imgui_app
 				if (vkCreateFramebuffer(b._device, &fb, nullptr, &_frame) != VK_SUCCESS)
 					return;
 				VulkanBackend::MainContext scope(b._main_context);
-				_image.set = ImGui_ImplVulkan_AddTexture(b._sampler, _image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+				_image.set = IMGUI_APP_ADD_TEXTURE(b._sampler, _image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 				_valid = _image.set != VK_NULL_HANDLE;
 			}
 

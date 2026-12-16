@@ -9,6 +9,15 @@
 #include "backend.h"
 #include "vk_memory.h"
 #include <volk.h>
+#include <imgui.h>
+#include <imgui_impl_vulkan.h>
+
+// Since Dear ImGui 1.92.3 a texture is a sampled image drawn with the sampler of the backend: the sampler argument is gone
+#if IMGUI_VERSION_NUM >= 19230
+#define IMGUI_APP_ADD_TEXTURE(sampler, view, layout) ImGui_ImplVulkan_AddTexture(view, layout)
+#else
+#define IMGUI_APP_ADD_TEXTURE(sampler, view, layout) ImGui_ImplVulkan_AddTexture(sampler, view, layout)
+#endif
 
 struct ImGuiContext;
 

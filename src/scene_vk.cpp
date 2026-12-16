@@ -686,7 +686,7 @@ namespace imgui_app::vk
 				t.sampler = sampler_for(filter, wrap, mipmaps);
 				{
 					ImGuiScope scope(_info.main_context);
-					t.imgui = ImGui_ImplVulkan_AddTexture(t.sampler, t.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+					t.imgui = IMGUI_APP_ADD_TEXTURE(t.sampler, t.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 				}
 				const ImTextureID id = (ImTextureID)t.imgui;
 				_textures[id] = t;
