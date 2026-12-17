@@ -1,12 +1,14 @@
 # imgui-app
 
-Everything a [Dear ImGui](https://github.com/ocornut/imgui) desktop application needs around its interface: window, OpenGL context, fonts (with CJK fallback), main loop, screenshots and a script driver to test the interface like a user.
+Everything a [Dear ImGui](https://github.com/ocornut/imgui) desktop application needs around its interface: window, graphics context (Vulkan or OpenGL), fonts (with CJK fallback), main loop, screenshots and a script driver to test the interface like a user.
 
 Français : [README.fr.md](README.fr.md) · API: [docs/api.md](docs/api.md)
 
-![Rondo, a presentation tool built on imgui-app](docs/images/rondo.png)
+| Evisto | Binote |
+| --- | --- |
+| ![Evisto](docs/images/evisto.png) | ![Binote](docs/images/binote.png) |
 
-*[Rondo](https://github.com/rebisway/rondo), a presentation tool built on imgui-app: main window, presenter screen on a second monitor, light and dark themes, screenshots made by the script driver.*
+*Evisto, a presentation tool, and Binote, a text editor for prose in dual view: both built on imgui-app, screenshots made by the script driver.*
 
 - Windows, Linux, macOS (GLFW). Graphics API chosen at start: Vulkan when the system has it (loaded at run time), else OpenGL 3.3 (core 3.2 forward-compatible on macOS); the program always gets a window.
 - Builds Dear ImGui and its GLFW, OpenGL 3 and Vulkan backends itself: link one target.

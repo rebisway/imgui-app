@@ -4,9 +4,11 @@ Tout ce qu'une application de bureau [Dear ImGui](https://github.com/ocornut/img
 
 English: [README.md](README.md) · API : [docs/api.fr.md](docs/api.fr.md)
 
-![Rondo, un logiciel de présentation construit sur imgui-app](docs/images/rondo.png)
+| Evisto | Binote |
+| --- | --- |
+| ![Evisto](docs/images/evisto.png) | ![Binote](docs/images/binote.png) |
 
-*[Rondo](https://github.com/rebisway/rondo), un logiciel de présentation construit sur imgui-app : fenêtre principale, écran présentateur sur un second moniteur, thèmes clair et sombre, captures faites par le pilote de script.*
+*Evisto, un logiciel de présentation, et Binote, un éditeur de texte suivi en double vue : tous deux construits sur imgui-app, captures faites par le pilote de script.*
 
 - Windows, Linux, macOS (GLFW). API graphique choisie au démarrage : Vulkan si le système l'a (chargé à l'exécution), sinon OpenGL 3.3 (3.2 core compatible avant sur macOS) ; le programme obtient toujours une fenêtre.
 - Compile Dear ImGui et ses backends GLFW, OpenGL 3 et Vulkan : une seule cible à lier.
