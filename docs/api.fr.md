@@ -22,6 +22,7 @@ Couleurs (`ImVec4`, RGBA) et mesures de l'interface. Par défaut : fond sombre, 
 | `header`, `header_hovered`, `header_active` | En-têtes repliables et lignes sélectionnées. |
 | `tab`, `tab_selected` | Onglets. |
 | `check_mark`, `slider_grab` | Coches, poignées de curseur. |
+| `light` | Les couleurs que le thème ne nomme pas (texte...) viennent du style clair d'ImGui. `Theme::light_theme()` donne un thème clair au même accent. |
 | `rounding`, `scrollbar_rounding` | Rayon des coins en pixels. |
 | `frame_padding`, `item_spacing`, `scrollbar_size` | Espacements en pixels. |
 
@@ -38,6 +39,7 @@ Couleurs (`ImVec4`, RGBA) et mesures de l'interface. Par défaut : fond sombre, 
 | `cjk` | Fusionne les polices système chinois/japonais/coréen derrière chaque police (vrai par défaut). |
 | `clear_color` | Fond RGBA. |
 | `script` | Chemin du script de test ; vide = interactif. |
+| `scene` | L'application dessine une scène (`Application::scene`) : seules les API graphiques qui le peuvent sont essayées. |
 | `renderer` | API graphique : `Auto` (défaut), `OpenGL`, `Vulkan` ; voir plus bas. |
 | `log` | Destination des diagnostics ; null = stderr. |
 
@@ -48,9 +50,25 @@ Lit `--script FICHIER`, `--width N`, `--height N`, `--renderer NOM` ; les autres
 - `GLFWwindow* handle() const`
 - `ImFont* font(const std::string& name) const` : null si non chargée.
 - `bool screenshot(const std::string& png_path) const` : le framebuffer courant ; à appeler pendant une image.
+- `void draw_now(build, clear)` : construit, dessine et affiche une image tout de suite, hors de la boucle (écran de démarrage pendant le chargement) ; `build` s'exécute entre `NewFrame` et `Render`, `clear` est une couleur RGBA. Les événements ne sont pas lus.
+
+## `class SecondWindow`
+Une seconde fenêtre (écran présentateur sur un autre moniteur) avec son propre contexte ImGui, qui partage les polices de la principale, et son propre contexte graphique, qui partage les textures. Ses entrées (souris, touches) sont celles de cette fenêtre : les lire dans `build`.
+- `bool open(const Window& main, titre, int monitor = -1, largeur = 1280, hauteur = 720)` : `monitor >= 0` la place sur ce moniteur, agrandie ; -1 = à côté de la principale. Faux si elle ne peut être créée.
+- `void close()`, `bool is_open()`, `bool close_requested()` (l'utilisateur l'a fermée : appeler `close()`).
+- `void frame(build)` : depuis `Application::frame()` ; exécute `build` entre `NewFrame` et `Render` de cette fenêtre, puis l'affiche.
+- `bool screenshot(png_path)` : prise à la prochaine `frame()`.
+- `void set_style(const ImGuiStyle&)` : par exemple après `apply_theme()` ; appliqué à la prochaine `frame()`.
+- `static int monitor_count()`.
 
 ## `class Application`
 - `virtual void frame() = 0` : construit l'interface, entre `NewFrame` et `Render`.
+- `virtual void scene(scene::Context&)` : dessine la scène derrière l'interface (`Config::scene`), après `frame()` ; voir Couche scène.
+- Événements de la fenêtre, donnés après qu'ImGui les a vus (`io.WantCaptureMouse` est à jour) : `on_framebuffer_size(l, h)`, `on_cursor_pos(x, y)`, `on_mouse_button(bouton, action, mods)`, `on_scroll(dx, dy)`, `on_cursor_enter(entré)`, `on_key(touche, scancode, action, mods)`, `on_char(codepoint)`, `on_drop(chemins)`.
+- `virtual bool close_requested()` : la fenêtre doit se fermer ; retourner faux la garde ouverte (vrai par défaut).
+- `virtual bool background()` : travail fait après chaque image puis, tant qu'il retourne vrai, toutes les millisecondes jusqu'à la suivante (la boucle n'attend alors pas la synchronisation verticale).
+- `virtual void before_frame()` / `after_draw()` : après la lecture des événements et avant le début de l'image / une fois l'image dessinée et pas encore affichée (on peut y relire l'image).
+- `virtual void closing()` : la boucle est finie, la fenêtre et le contexte existent encore.
 - `virtual bool command(const std::vector<std::string>& args)` : commande de script inconnue de la bibliothèque ; `args[0]` est la commande. Retourner faux si inconnue (le pilote affiche `unknown command`).
 
 ## `int run(const Config&, const Factory&)`
@@ -73,6 +91,19 @@ En-tête : `include/imgui_app_render.h`, espace de noms `imgui_app::render`. L'a
 | `bool read_window(rgba, l, h)` | La fenêtre principale telle qu'elle vient d'être dessinée, RGBA, lignes du haut vers le bas. En Vulkan l'image est redessinée hors écran. |
 
 `Target` : `valid()` ; `draw(ImDrawData*)` (effacée en noir d'abord ; les données sont disposées pour la taille de la cible, échelle 1) ; `read(rgba)` (RGBA, lignes du haut vers le bas) ; `texture()` avec `uv0()`, `uv1()` pour l'afficher à l'endroit avec `AddImage`. Un `ImDrawData` construit à la main n'a pas besoin d'`OwnerViewport`. Un identifiant de texture fait 64 bits (un nom OpenGL, un descripteur Vulkan) : le garder en `ImTextureID`, jamais en `unsigned`.
+
+## Couche scène
+En-têtes : `include/imgui_app_scene.h`, `include/imgui_app_buffer.h`, espace de noms `imgui_app::scene`. L'application dessine son propre contenu 2D et 3D derrière l'interface, identique quelle que soit l'API graphique : les objets sont créés d'avance, l'image les lie et dessine. Activer `Config::scene` ; le travail se fait dans `Application::scene(Context&)`, sur le thread de la boucle.
+
+- **Shaders** : `create_program(sommets, fragments, &erreur)` prend du GLSL Vulkan (`#version 450` ; le backend OpenGL l'adapte). Entrées de sommet avec `location` ; un bloc uniforme `layout(set = 0, binding = 0, std140)` ; textures `layout(set = 1, binding = N) uniform sampler2D` ; l'indice du sommet est `gl_VertexIndex`. Retourne 0 et le journal du compilateur en cas d'échec. Sous Vulkan, les shaders sont compilés par glslang (`IMGUI_APP_GLSLANG`).
+- **Pipelines** : `create_pipeline(PipelineDesc)` : `program`, `primitive` (`Points`, `Lines`, `LineStrip`, `Triangles`, `TriangleStrip`), `attributes` (`location`, `type`, `offset`), `stride`, `blend`, `depth_test`, `depth_write`. Créé une fois, lié souvent.
+- **Tampons** : `create_buffer`, `update_buffer`, `destroy_buffer` ; ou les objets `VertexBuffer` et `IndexBuffer` (16 ou 32 bits), qui se libèrent seuls, prennent un `std::span` de tout type et, avec `Usage::Dynamic`, grandissent au besoin.
+- **Textures** : `create_texture(l, h, TextureFormat::RGBA8 | R32F, Filter, Wrap, mipmaps, données)` retourne un `ImTextureID`, utilisable par ImGui (`AddImage`) et par les shaders ; `update_texture` remplace un rectangle (`row_length` pour une partie d'une carte plus large) ; `destroy_texture`.
+- **`Context`** (valide pendant `scene()` seulement) : `width()`, `height()`, `viewport(x, y, l, h)` (origine en bas à gauche), `clear_depth()`, `clear_color(r, g, b, a)`, `bind_pipeline`, `set_uniforms` / `uniforms(struct)` (std140, 4096 octets au plus), `bind_texture(binding, texture)`, `draw(tampon, premier, nombre)`, `draw_with(tampon, primitive, premier, nombre, DrawOptions)` (change la primitive ou `blend` / `depth_test` / `depth_write` pour un seul dessin), `draw_vertices(nombre)` (depuis `gl_VertexIndex`), `submit(DrawCall)`.
+- **Sommets d'une image** : `Context::stream(span)` copie des sommets dans un tampon de la bibliothèque, valide jusqu'à la fin de l'image : rien à garder. Dessinés avec `draw(context, plage)` ou `draw_indexed(context, plage, indices)`.
+- **Dessins indexés** : `draw_indexed(context, sommets, indices, primitive, premier, nombre)`.
+
+`example/scene_test.cpp` exerce le tout ; l'image doit être identique sous OpenGL et sous Vulkan.
 
 ## Couche plateforme
 En-tête : `include/imgui_app_platform.h`, espace de noms `imgui_app::platform`. Chemins en UTF-8 ; les résultats utilisent des barres obliques. Rien ne lève d'exception.
