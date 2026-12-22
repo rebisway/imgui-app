@@ -418,8 +418,7 @@ namespace imgui_app::platform
 		if (run(command, "", output) != 0)
 			return "";
 #endif
-		while (!output.empty() && (output.back() == '
-' || output.back() == ''))
+		while (!output.empty() && (output.back() == '\n' || output.back() == '\r'))
 			output.pop_back();
 		return output;
 #endif
