@@ -60,7 +60,10 @@ namespace imgui_app::render
 	// Triangles in space, three vertices each
 	struct Vertex { float position[3], normal[3], uv[2]; };
 	using Mesh = std::uintptr_t;
-	Mesh create_mesh(const Vertex* vertices, int count);
+	// A copy of the mesh: scaled, turned around the vertical (1 = a full turn), then moved to `at`
+	struct Instance { float at[3], scale, turn; };
+	// Without instances, the mesh is drawn once, where its vertices are
+	Mesh create_mesh(const Vertex* vertices, int count, const Instance* instances = nullptr, int instance_count = 0);
 	void destroy_mesh(Mesh mesh);
 	// A shader of meshes: GLSL which defines  vec4 shade(vec3 position, vec3 normal, vec2 uv). It reads image0 to image3,
 	// param[0] to param[3]; param[4] to param[7] are the columns of the matrix from the mesh to clip space, where y = -1 is the top of

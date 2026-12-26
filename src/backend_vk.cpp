@@ -708,17 +708,19 @@ namespace imgui_app
 				info.pDynamicState = &dynamic;
 				info.layout = e->layout;
 				// meshes read their vertices and hide what is behind
-				const VkVertexInputBindingDescription stride{ 0, sizeof(render::Vertex), VK_VERTEX_INPUT_RATE_VERTEX };
+				const VkVertexInputBindingDescription strides[] = {
+					{ 0, sizeof(render::Vertex), VK_VERTEX_INPUT_RATE_VERTEX }, { 1, sizeof(render::Instance), VK_VERTEX_INPUT_RATE_INSTANCE } };
 				const VkVertexInputAttributeDescription attributes[] = {
-					{ 0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0 }, { 1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12 }, { 2, 0, VK_FORMAT_R32G32_SFLOAT, 24 } };
+					{ 0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0 }, { 1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12 }, { 2, 0, VK_FORMAT_R32G32_SFLOAT, 24 },
+					{ 3, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 0 }, { 4, 1, VK_FORMAT_R32_SFLOAT, 16 } };
 				VkPipelineDepthStencilStateCreateInfo depth{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
 				depth.depthTestEnable = depth.depthWriteEnable = VK_TRUE;
 				depth.depthCompareOp = VK_COMPARE_OP_LESS;
 				if (mesh)
 				{
-					input.vertexBindingDescriptionCount = 1;
-					input.pVertexBindingDescriptions = &stride;
-					input.vertexAttributeDescriptionCount = 3;
+					input.vertexBindingDescriptionCount = 2;
+					input.pVertexBindingDescriptions = strides;
+					input.vertexAttributeDescriptionCount = 5;
 					input.pVertexAttributeDescriptions = attributes;
 					info.pDepthStencilState = &depth;
 				}
@@ -805,22 +807,28 @@ namespace imgui_app
 			// A mesh of render::create_mesh()
 			struct VkMesh
 			{
-				Buffer buffer;
-				uint32_t count = 0;
+				Buffer buffer, instances;
+				uint32_t count = 0, copies = 0;
 			};
 
-			render::Mesh create_mesh(const render::Vertex* vertices, int count) override
+			render::Mesh create_mesh(const render::Vertex* vertices, int count, const render::Instance* instances, int instance_count) override
 			{
 				VkMesh* m = new VkMesh;
 				m->count = (uint32_t)count;
-				const VkDeviceSize size = (VkDeviceSize)count * sizeof(render::Vertex);
-				if (!_device || !make_buffer(m->buffer, size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vk::Host::Write))
+				m->copies = (uint32_t)instance_count;
+				auto fill = [this](Buffer& buffer, const void* data, size_t size) {
+					if (!_device || !make_buffer(buffer, size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vk::Host::Write))
+						return false;
+					std::memcpy(buffer.map, data, size);
+					_vma.flush(buffer);
+					return true;
+				};
+				if (!fill(m->buffer, vertices, count * sizeof(render::Vertex)) || !fill(m->instances, instances, instance_count * sizeof(render::Instance)))
 				{
+					free_buffer(m->buffer);
 					delete m;
 					return 0;
 				}
-				std::memcpy(m->buffer.map, vertices, (size_t)size);
-				_vma.flush(m->buffer);
 				return (render::Mesh)m;
 			}
 
@@ -829,6 +837,7 @@ namespace imgui_app
 				VkMesh* m = (VkMesh*)mesh;
 				_vma.defer(_submitted, [this, m]() {
 					free_buffer(m->buffer);
+					free_buffer(m->instances);
 					delete m;
 				});
 			}
@@ -1472,11 +1481,12 @@ namespace imgui_app
 				vkCmdSetViewport(c, 0, 1, &viewport);
 				vkCmdSetScissor(c, 0, 1, &scissor);
 				vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, e->pipeline[0]);
-				const VkDeviceSize start = 0;
+				const VkDeviceSize starts[] = { 0, 0 };
+				const VkBuffer buffers[] = { m->buffer.buffer, m->instances.buffer };
 				vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, e->layout, 0, 1, &e->set, 0, nullptr);
-				vkCmdBindVertexBuffers(c, 0, 1, &m->buffer.buffer, &start);
+				vkCmdBindVertexBuffers(c, 0, 2, buffers, starts);
 				vkCmdPushConstants(c, e->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, render::shader_params * sizeof(float), params);
-				vkCmdDraw(c, m->count, 1, 0, 0);
+				vkCmdDraw(c, m->count, m->copies, 0, 0);
 				vkCmdEndRenderPass(c);
 				_b.end_once(c);
 			}

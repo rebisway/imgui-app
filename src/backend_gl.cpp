@@ -45,8 +45,8 @@ namespace imgui_app
 		// A mesh of render::create_mesh()
 		struct GLMesh
 		{
-			unsigned array = 0, buffer = 0;
-			int count = 0;
+			unsigned array = 0, buffer = 0, instances = 0;
+			int count = 0, copies = 0;
 		};
 		constexpr unsigned CURRENT_PROGRAM = 0x8B8D, VERTEX_ARRAY_BINDING = 0x85B5;
 		constexpr unsigned VERTEX_SHADER = 0x8B31, FRAGMENT_SHADER = 0x8B30, COMPILE_STATUS = 0x8B81, LINK_STATUS = 0x8B82;
@@ -91,6 +91,8 @@ namespace imgui_app
 			void (APIENTRY* RenderbufferStorage)(unsigned, unsigned, int, int) = nullptr;
 			void (APIENTRY* FramebufferRenderbuffer)(unsigned, unsigned, unsigned, unsigned) = nullptr;
 			void (APIENTRY* DeleteRenderbuffers)(int, const unsigned*) = nullptr;
+			void (APIENTRY* VertexAttribDivisor)(unsigned, unsigned) = nullptr;
+			void (APIENTRY* DrawArraysInstanced)(unsigned, int, int, int) = nullptr;
 			bool shaders = false;
 
 			void load()
@@ -111,7 +113,8 @@ namespace imgui_app
 					& get(VertexAttribPointer, "glVertexAttribPointer") & get(EnableVertexAttribArray, "glEnableVertexAttribArray")
 					& get(GenRenderbuffers, "glGenRenderbuffers") & get(BindRenderbuffer, "glBindRenderbuffer")
 					& get(RenderbufferStorage, "glRenderbufferStorage") & get(FramebufferRenderbuffer, "glFramebufferRenderbuffer")
-					& get(DeleteRenderbuffers, "glDeleteRenderbuffers");
+					& get(DeleteRenderbuffers, "glDeleteRenderbuffers")
+					& get(VertexAttribDivisor, "glVertexAttribDivisor") & get(DrawArraysInstanced, "glDrawArraysInstanced");
 				framebuffers = get(GenFramebuffers, "glGenFramebuffers") & get(DeleteFramebuffers, "glDeleteFramebuffers")
 					& get(BindFramebuffer, "glBindFramebuffer") & get(FramebufferTexture2D, "glFramebufferTexture2D")
 					& get(CheckFramebufferStatus, "glCheckFramebufferStatus");
@@ -233,7 +236,7 @@ namespace imgui_app
 				ext.BindVertexArray(m->array);
 				GLint bound[render::shader_images]{};
 				bind_images((unsigned)shader, images, count, bound);
-				glDrawArrays(GL_TRIANGLES, 0, m->count);
+				ext.DrawArraysInstanced(GL_TRIANGLES, 0, m->count, m->copies);
 				restore_images(bound);
 				glDisable(GL_DEPTH_TEST);
 				ext.BindVertexArray((unsigned)array);
@@ -526,7 +529,7 @@ namespace imgui_app
 			}
 			void destroy_shader(render::Shader shader) override { ext.DeleteProgram((unsigned)shader); }
 
-			render::Mesh create_mesh(const render::Vertex* vertices, int count) override
+			render::Mesh create_mesh(const render::Vertex* vertices, int count, const render::Instance* instances, int instance_count) override
 			{
 				ext.load();
 				if (!ext.shaders)
@@ -536,6 +539,7 @@ namespace imgui_app
 				glGetIntegerv(ARRAY_BUFFER_BINDING, &buffer);
 				GLMesh* m = new GLMesh;
 				m->count = count;
+				m->copies = instance_count;
 				ext.GenVertexArrays(1, &m->array);
 				ext.GenBuffers(1, &m->buffer);
 				ext.BindVertexArray(m->array);
@@ -549,6 +553,16 @@ namespace imgui_app
 					ext.VertexAttribPointer(i, sizes[i], GL_FLOAT, GL_FALSE, sizeof(render::Vertex), (const void*)offset);
 					offset += sizes[i] * sizeof(float);
 				}
+				// location 3 and 4 move once per instance
+				ext.GenBuffers(1, &m->instances);
+				ext.BindBuffer(ARRAY_BUFFER, m->instances);
+				ext.BufferData(ARRAY_BUFFER, (std::ptrdiff_t)(instance_count * sizeof(render::Instance)), instances, STATIC_DRAW);
+				for (unsigned i = 3; i < 5; i++)
+				{
+					ext.EnableVertexAttribArray(i);
+					ext.VertexAttribPointer(i, i == 3 ? 4 : 1, GL_FLOAT, GL_FALSE, sizeof(render::Instance), (const void*)(i == 3 ? 0 : 4 * sizeof(float)));
+					ext.VertexAttribDivisor(i, 1);
+				}
 				ext.BindVertexArray((unsigned)array);
 				ext.BindBuffer(ARRAY_BUFFER, (unsigned)buffer);
 				return (render::Mesh)m;
@@ -559,6 +573,7 @@ namespace imgui_app
 				GLMesh* m = (GLMesh*)mesh;
 				ext.DeleteVertexArrays(1, &m->array);
 				ext.DeleteBuffers(1, &m->buffer);
+				ext.DeleteBuffers(1, &m->instances);
 				delete m;
 			}
 
