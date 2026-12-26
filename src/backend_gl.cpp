@@ -38,6 +38,7 @@ namespace imgui_app
 	{
 		constexpr unsigned FRAMEBUFFER = 0x8D40, COLOR_ATTACHMENT0 = 0x8CE0, FRAMEBUFFER_COMPLETE = 0x8CD5, FRAMEBUFFER_BINDING = 0x8CA6;
 		constexpr unsigned TEXTURE_BINDING_2D = 0x8069;
+		constexpr unsigned TEXTURE0 = 0x84C0;
 		constexpr unsigned CURRENT_PROGRAM = 0x8B8D, VERTEX_ARRAY_BINDING = 0x85B5;
 		constexpr unsigned VERTEX_SHADER = 0x8B31, FRAGMENT_SHADER = 0x8B30, COMPILE_STATUS = 0x8B81, LINK_STATUS = 0x8B82;
 
@@ -65,6 +66,8 @@ namespace imgui_app
 			void (APIENTRY* UseProgram)(unsigned) = nullptr;
 			int (APIENTRY* GetUniformLocation)(unsigned, const char*) = nullptr;
 			void (APIENTRY* Uniform4fv)(int, int, const float*) = nullptr;
+			void (APIENTRY* Uniform1i)(int, int) = nullptr;
+			void (APIENTRY* ActiveTexture)(unsigned) = nullptr;
 			void (APIENTRY* GenVertexArrays)(int, unsigned*) = nullptr;
 			void (APIENTRY* BindVertexArray)(unsigned) = nullptr;
 			bool shaders = false;
@@ -80,7 +83,7 @@ namespace imgui_app
 					& get(GetShaderiv, "glGetShaderiv") & get(GetShaderInfoLog, "glGetShaderInfoLog") & get(DeleteShader, "glDeleteShader")
 					& get(CreateProgram, "glCreateProgram") & get(AttachShader, "glAttachShader") & get(LinkProgram, "glLinkProgram")
 					& get(GetProgramiv, "glGetProgramiv") & get(DeleteProgram, "glDeleteProgram") & get(UseProgram, "glUseProgram")
-					& get(GetUniformLocation, "glGetUniformLocation") & get(Uniform4fv, "glUniform4fv")
+					& get(GetUniformLocation, "glGetUniformLocation") & get(Uniform4fv, "glUniform4fv") & get(Uniform1i, "glUniform1i") & get(ActiveTexture, "glActiveTexture")
 					& get(GenVertexArrays, "glGenVertexArrays") & get(BindVertexArray, "glBindVertexArray");
 				framebuffers = get(GenFramebuffers, "glGenFramebuffers") & get(DeleteFramebuffers, "glDeleteFramebuffers")
 					& get(BindFramebuffer, "glBindFramebuffer") & get(FramebufferTexture2D, "glFramebufferTexture2D")
@@ -144,7 +147,7 @@ namespace imgui_app
 			}
 			bool valid() const override { return _valid; }
 
-			void shade(render::Shader shader, const float* params) override
+			void shade(render::Shader shader, const float* params, const ImTextureID* images, int count) override
 			{
 				if (!_valid || !shader)
 					return;
@@ -164,8 +167,23 @@ namespace imgui_app
 				glDisable(GL_CULL_FACE);
 				ext.UseProgram((unsigned)shader);
 				ext.Uniform4fv(ext.GetUniformLocation((unsigned)shader, "param"), render::shader_params / 4, params);
+				// from the last unit down, which leaves the first one active
+				GLint bound[render::shader_images]{};
+				for (int i = render::shader_images - 1; i >= 0; i--)
+				{
+					ext.ActiveTexture(TEXTURE0 + i);
+					glGetIntegerv(TEXTURE_BINDING_2D, &bound[i]);
+					glBindTexture(GL_TEXTURE_2D, i < count ? id_of(images[i]) : 0);
+					const std::string name = "image" + std::to_string(i);
+					ext.Uniform1i(ext.GetUniformLocation((unsigned)shader, name.c_str()), i);
+				}
 				ext.BindVertexArray(empty);
 				glDrawArrays(GL_TRIANGLES, 0, 3);
+				for (int i = render::shader_images - 1; i >= 0; i--)
+				{
+					ext.ActiveTexture(TEXTURE0 + i);
+					glBindTexture(GL_TEXTURE_2D, (GLuint)bound[i]);
+				}
 				ext.BindVertexArray((unsigned)array);
 				ext.UseProgram((unsigned)program);
 				ext.BindFramebuffer(FRAMEBUFFER, (unsigned)frame);

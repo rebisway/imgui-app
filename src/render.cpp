@@ -42,6 +42,14 @@ namespace imgui_app
 				g_backend->destroy_texture(texture);
 		}
 
+		static std::string samplers(bool vulkan)
+		{
+			std::string text;
+			for (int i = 0; i < shader_images; i++)
+				text += (vulkan ? "layout(set = 0, binding = " + std::to_string(i) + ") " : std::string()) + "uniform sampler2D image" + std::to_string(i) + ";\n";
+			return text;
+		}
+
 		Shader create_shader(const std::string& source, std::string* error)
 		{
 			if (!g_backend)
@@ -55,6 +63,7 @@ namespace imgui_app
 			const std::string fragment = head
 				+ (vulkan ? "layout(push_constant) uniform Params { vec4 param[8]; };\nlayout(location = 0) in vec2 uv_;\nlayout(location = 0) out vec4 color_;\n"
 					: "uniform vec4 param[8];\nin vec2 uv_;\nout vec4 color_;\n")
+				+ samplers(vulkan)
 				+ "#line 1\n" + source + "\nvoid main() { color_ = shade(uv_); }\n";
 			g_backend->shader_cache = g_shader_cache;
 			return g_backend->create_shader(vertex, fragment, error);

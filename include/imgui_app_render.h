@@ -43,9 +43,11 @@ namespace imgui_app::render
 
 	// A fragment shader run over a whole target. The source is GLSL (Vulkan dialect) which defines
 	//     vec4 shade(vec2 uv)          uv from (0, 0) at the top left to (1, 1) at the bottom right
-	// and may read param[0] to param[7], eight vec4 given at each draw. Lines of the errors are those of the source.
+	// and may read param[0] to param[7], eight vec4 given at each draw, and image0 to image3, textures (sampler2D) also
+	// given at each draw; a missing one reads as black. Lines of the errors are those of the source.
 	using Shader = std::uintptr_t;
 	constexpr int shader_params = 32;				// floats: param[8]
+	constexpr int shader_images = 4;
 	// Returns 0 and the log of the compiler in `error` on failure
 	Shader create_shader(const std::string& source, std::string* error = nullptr);
 	void destroy_shader(Shader shader);
@@ -62,8 +64,9 @@ namespace imgui_app::render
 		virtual bool valid() const = 0;
 		// Draws the data into the target, cleared to black first; `data` is laid out for the size of the target (scale 1)
 		virtual void draw(ImDrawData* data) = 0;
-		// Draws the shader over the whole target; `params` holds shader_params floats
-		virtual void shade(Shader shader, const float* params) = 0;
+		// Draws the shader over the whole target; `params` holds shader_params floats, `images` the textures of create_texture()
+		// read as image0 and following (in OpenGL, the picture of another target would be read upside down)
+		virtual void shade(Shader shader, const float* params, const ImTextureID* images = nullptr, int count = 0) = 0;
 		// The picture as RGBA, rows from the top
 		virtual bool read(std::vector<uint8_t>& rgba) = 0;
 		// The picture as a texture, to show with AddImage; uv0 and uv1 are the corners to give so that it is upright

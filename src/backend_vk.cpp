@@ -546,7 +546,39 @@ namespace imgui_app
 			{
 				VkPipelineLayout layout = VK_NULL_HANDLE;
 				VkPipeline pipeline = VK_NULL_HANDLE;
+				// its textures: one set, written again before each draw (the draws wait for their end)
+				VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
+				VkDescriptorPool pool = VK_NULL_HANDLE;
+				VkDescriptorSet set = VK_NULL_HANDLE;
 			};
+
+			// Points the set of the effect at these textures; the missing ones at a black pixel
+			void bind_images(const Effect& e, const ImTextureID* images, int count)
+			{
+				if (!_black)
+				{
+					const unsigned char pixel[4] = { 0, 0, 0, 255 };
+					_black = create_texture(1, 1, render::Format::RGBA, false, false, pixel, 0);
+				}
+				VkDescriptorImageInfo infos[render::shader_images]{};
+				VkWriteDescriptorSet writes[render::shader_images]{};
+				for (int i = 0; i < render::shader_images; i++)
+				{
+					auto it = i < count ? _images.find(images[i]) : _images.end();
+					if (it == _images.end())
+						it = _images.find(_black);
+					if (it == _images.end())
+						return;
+					infos[i] = { _sampler, it->second.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+					writes[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+					writes[i].dstSet = e.set;
+					writes[i].dstBinding = (uint32_t)i;
+					writes[i].descriptorCount = 1;
+					writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+					writes[i].pImageInfo = &infos[i];
+				}
+				vkUpdateDescriptorSets(_device, render::shader_images, writes, 0, nullptr);
+			}
 
 			// compile_spirv() through the cache: the file name is the fingerprint (FNV-1a) of the compiler and the source
 			bool compile_cached(ShaderStage stage, const std::string& source, std::vector<std::uint32_t>& code, std::string& log)
@@ -613,6 +645,26 @@ namespace imgui_app
 				VkPipelineLayoutCreateInfo layout{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
 				layout.pushConstantRangeCount = 1;
 				layout.pPushConstantRanges = &range;
+				VkDescriptorSetLayoutBinding bindings[render::shader_images]{};
+				for (int i = 0; i < render::shader_images; i++)
+					bindings[i] = { (uint32_t)i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+				VkDescriptorSetLayoutCreateInfo set_layout{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+				set_layout.bindingCount = render::shader_images;
+				set_layout.pBindings = bindings;
+				vkCreateDescriptorSetLayout(_device, &set_layout, nullptr, &e->set_layout);
+				const VkDescriptorPoolSize size{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, render::shader_images };
+				VkDescriptorPoolCreateInfo pool{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+				pool.maxSets = 1;
+				pool.poolSizeCount = 1;
+				pool.pPoolSizes = &size;
+				vkCreateDescriptorPool(_device, &pool, nullptr, &e->pool);
+				VkDescriptorSetAllocateInfo alloc{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+				alloc.descriptorPool = e->pool;
+				alloc.descriptorSetCount = 1;
+				alloc.pSetLayouts = &e->set_layout;
+				vkAllocateDescriptorSets(_device, &alloc, &e->set);
+				layout.setLayoutCount = 1;
+				layout.pSetLayouts = &e->set_layout;
 				vkCreatePipelineLayout(_device, &layout, nullptr, &e->layout);
 				VkPipelineVertexInputStateCreateInfo input{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
 				VkPipelineInputAssemblyStateCreateInfo assembly{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
@@ -669,6 +721,8 @@ namespace imgui_app
 				_vma.defer(_submitted, [device, e]() {
 					vkDestroyPipeline(device, e->pipeline, nullptr);
 					vkDestroyPipelineLayout(device, e->layout, nullptr);
+					vkDestroyDescriptorPool(device, e->pool, nullptr);
+					vkDestroyDescriptorSetLayout(device, e->set_layout, nullptr);
 					delete e;
 				});
 			}
@@ -1193,6 +1247,7 @@ namespace imgui_app
 			std::string _device_name;
 			std::unordered_map<GLFWwindow*, std::unique_ptr<Surface>> _surfaces;
 			std::unordered_map<ImTextureID, Image> _images;
+			ImTextureID _black = 0;						// read by the shaders for a missing texture
 			ImGuiContext* _main_context = nullptr;
 			GLFWwindow* _current = nullptr;
 			bool _vsync = true;
@@ -1248,12 +1303,13 @@ namespace imgui_app
 
 			bool valid() const override { return _valid; }
 
-			void shade(render::Shader shader, const float* params) override
+			void shade(render::Shader shader, const float* params, const ImTextureID* images, int count) override
 			{
 				const VulkanBackend::Effect* e = (const VulkanBackend::Effect*)shader;
 				if (!_valid || !e)
 					return;
 				_b.wait_idle();										// a frame in flight may still read the picture
+				_b.bind_images(*e, images, count);
 				VkCommandBuffer c = _b.begin_once();
 				VkClearValue value{};
 				VkRenderPassBeginInfo pass{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
@@ -1268,6 +1324,7 @@ namespace imgui_app
 				vkCmdSetViewport(c, 0, 1, &viewport);
 				vkCmdSetScissor(c, 0, 1, &scissor);
 				vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, e->pipeline);
+				vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, e->layout, 0, 1, &e->set, 0, nullptr);
 				vkCmdPushConstants(c, e->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, render::shader_params * sizeof(float), params);
 				vkCmdDraw(c, 3, 1, 0, 0);
 				vkCmdEndRenderPass(c);
