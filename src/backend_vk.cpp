@@ -25,6 +25,10 @@ namespace imgui_app
 #include "vk_memory.h"
 #include "vk_scene_host.h"
 #include "spirv.h"
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include "spirv.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -536,6 +540,138 @@ namespace imgui_app
 			}
 
 			std::unique_ptr<render::Target> create_target(int width, int height) override;
+
+			// A shader of render::create_shader(): a pipeline which draws one triangle, for the passes of the targets
+			struct Effect
+			{
+				VkPipelineLayout layout = VK_NULL_HANDLE;
+				VkPipeline pipeline = VK_NULL_HANDLE;
+			};
+
+			// compile_spirv() through the cache: the file name is the fingerprint (FNV-1a) of the compiler and the source
+			bool compile_cached(ShaderStage stage, const std::string& source, std::vector<std::uint32_t>& code, std::string& log)
+			{
+				std::uint64_t hash = 14695981039346656037ull;
+				for (const unsigned char c : spirv_version() + (stage == ShaderStage::Vertex ? "v" : "f") + source)
+					hash = (hash ^ c) * 1099511628211ull;
+				char name[24];
+				std::snprintf(name, sizeof(name), "%016llx.spv", (unsigned long long)hash);
+				const std::filesystem::path folder(std::u8string(shader_cache.begin(), shader_cache.end()));
+				if (!shader_cache.empty())
+				{
+					std::ifstream in(folder / name, std::ios::binary);
+					const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+					code.resize(bytes.size() / 4);
+					std::memcpy(code.data(), bytes.data(), code.size() * 4);
+					if (!code.empty() && bytes.size() % 4 == 0 && code[0] == 0x07230203u)		// the mark of SPIR-V
+					{
+						note(std::string("shader taken from the cache: ") + name);
+						return true;
+					}
+					code.clear();
+				}
+				if (!compile_spirv(stage, source, code, log))
+				{
+					note("shader error: " + log);
+					return false;
+				}
+				note(std::string("shader compiled: ") + name);
+				if (!shader_cache.empty())
+				{
+					std::error_code ignored;
+					std::filesystem::create_directories(folder, ignored);
+					std::ofstream(folder / name, std::ios::binary).write((const char*)code.data(), (std::streamsize)(code.size() * 4));
+				}
+				return true;
+			}
+
+			render::Shader create_shader(const std::string& vertex, const std::string& fragment, std::string* error) override
+			{
+				std::vector<std::uint32_t> code[2];
+				std::string log;
+				if (!_device || !_format || !compile_cached(ShaderStage::Vertex, vertex, code[0], log) || !compile_cached(ShaderStage::Fragment, fragment, code[1], log))
+				{
+					if (error)
+						*error = log.empty() ? "shaders are not available" : log;
+					return 0;
+				}
+				VkShaderModule modules[2]{};
+				VkPipelineShaderStageCreateInfo stages[2]{};
+				for (int i = 0; i < 2; i++)
+				{
+					VkShaderModuleCreateInfo module{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+					module.codeSize = code[i].size() * sizeof(std::uint32_t);
+					module.pCode = code[i].data();
+					vkCreateShaderModule(_device, &module, nullptr, &modules[i]);
+					stages[i] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
+					stages[i].stage = i == 0 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
+					stages[i].module = modules[i];
+					stages[i].pName = "main";
+				}
+				Effect* e = new Effect;
+				const VkPushConstantRange range{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, render::shader_params * sizeof(float) };
+				VkPipelineLayoutCreateInfo layout{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+				layout.pushConstantRangeCount = 1;
+				layout.pPushConstantRanges = &range;
+				vkCreatePipelineLayout(_device, &layout, nullptr, &e->layout);
+				VkPipelineVertexInputStateCreateInfo input{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+				VkPipelineInputAssemblyStateCreateInfo assembly{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
+				assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+				VkPipelineViewportStateCreateInfo viewport{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
+				viewport.viewportCount = viewport.scissorCount = 1;
+				VkPipelineRasterizationStateCreateInfo raster{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+				raster.lineWidth = 1.0f;
+				VkPipelineMultisampleStateCreateInfo samples{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+				samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+				VkPipelineColorBlendAttachmentState attachment{};
+				attachment.colorWriteMask = 0xF;
+				VkPipelineColorBlendStateCreateInfo blend{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+				blend.attachmentCount = 1;
+				blend.pAttachments = &attachment;
+				const VkDynamicState states[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+				VkPipelineDynamicStateCreateInfo dynamic{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+				dynamic.dynamicStateCount = 2;
+				dynamic.pDynamicStates = states;
+				// the passes of all the targets are compatible with this one
+				const VkRenderPass pass = make_pass(_format, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+				VkGraphicsPipelineCreateInfo info{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+				info.stageCount = 2;
+				info.pStages = stages;
+				info.pVertexInputState = &input;
+				info.pInputAssemblyState = &assembly;
+				info.pViewportState = &viewport;
+				info.pRasterizationState = &raster;
+				info.pMultisampleState = &samples;
+				info.pColorBlendState = &blend;
+				info.pDynamicState = &dynamic;
+				info.layout = e->layout;
+				info.renderPass = pass;
+				const VkResult result = vkCreateGraphicsPipelines(_device, VK_NULL_HANDLE, 1, &info, nullptr, &e->pipeline);
+				vkDestroyRenderPass(_device, pass, nullptr);
+				for (VkShaderModule m : modules)
+					vkDestroyShaderModule(_device, m, nullptr);
+				if (result != VK_SUCCESS)
+				{
+					if (error)
+						*error = "the pipeline of the shader cannot be made";
+					destroy_shader((render::Shader)e);
+					return 0;
+				}
+				return (render::Shader)e;
+			}
+
+			void destroy_shader(render::Shader shader) override
+			{
+				Effect* e = (Effect*)shader;
+				const VkDevice device = _device;
+				if (!e || !device)
+					return;
+				_vma.defer(_submitted, [device, e]() {
+					vkDestroyPipeline(device, e->pipeline, nullptr);
+					vkDestroyPipelineLayout(device, e->layout, nullptr);
+					delete e;
+				});
+			}
 
 			// ---- Render passes and swapchains ----
 
@@ -1111,6 +1247,32 @@ namespace imgui_app
 			}
 
 			bool valid() const override { return _valid; }
+
+			void shade(render::Shader shader, const float* params) override
+			{
+				const VulkanBackend::Effect* e = (const VulkanBackend::Effect*)shader;
+				if (!_valid || !e)
+					return;
+				_b.wait_idle();										// a frame in flight may still read the picture
+				VkCommandBuffer c = _b.begin_once();
+				VkClearValue value{};
+				VkRenderPassBeginInfo pass{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+				pass.renderPass = _pass;
+				pass.framebuffer = _frame;
+				pass.renderArea.extent = { (uint32_t)_width, (uint32_t)_height };
+				pass.clearValueCount = 1;
+				pass.pClearValues = &value;
+				vkCmdBeginRenderPass(c, &pass, VK_SUBPASS_CONTENTS_INLINE);
+				const VkViewport viewport{ 0.0f, 0.0f, (float)_width, (float)_height, 0.0f, 1.0f };
+				const VkRect2D scissor{ { 0, 0 }, { (uint32_t)_width, (uint32_t)_height } };
+				vkCmdSetViewport(c, 0, 1, &viewport);
+				vkCmdSetScissor(c, 0, 1, &scissor);
+				vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, e->pipeline);
+				vkCmdPushConstants(c, e->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, render::shader_params * sizeof(float), params);
+				vkCmdDraw(c, 3, 1, 0, 0);
+				vkCmdEndRenderPass(c);
+				_b.end_once(c);
+			}
 
 			void draw(ImDrawData* data) override
 			{

@@ -63,6 +63,7 @@ namespace imgui_app
 	}
 
 	bool spirv_available() { return true; }
+	std::string spirv_version() { return glslang::GetEsslVersionString(); }
 
 	bool compile_spirv(ShaderStage stage, const std::string& source, std::vector<std::uint32_t>& spirv, std::string& error)
 	{
@@ -95,6 +96,7 @@ namespace imgui_app
 namespace imgui_app
 {
 	bool spirv_available() { return false; }
+	std::string spirv_version() { return std::string(); }
 
 	bool compile_spirv(ShaderStage, const std::string&, std::vector<std::uint32_t>&, std::string& error)
 	{

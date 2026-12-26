@@ -27,6 +27,7 @@ namespace imgui_app
 		virtual std::string device_name() const { return std::string(); }
 		// Diagnostics; set by run() before anything else
 		std::function<void(const std::string&)> log;
+		std::string shader_cache;					// see render::set_shader_cache()
 
 		// GLFW hints to give before the creation of any window
 		virtual void window_hints() = 0;
@@ -52,6 +53,9 @@ namespace imgui_app
 		virtual void update_texture(ImTextureID texture, int width, int height, render::Format format, const void* pixels, int stride) = 0;
 		virtual void destroy_texture(ImTextureID texture) = 0;
 		virtual std::unique_ptr<render::Target> create_target(int width, int height) = 0;
+		// `vertex` and `fragment` are complete sources in the GLSL of the API
+		virtual render::Shader create_shader(const std::string& vertex, const std::string& fragment, std::string* error) = 0;
+		virtual void destroy_shader(render::Shader shader) = 0;
 
 		// The scene layer; null when this graphics API cannot draw a scene (Config::scene then leaves it out of the choice)
 		virtual SceneDevice* scene_device() { return nullptr; }

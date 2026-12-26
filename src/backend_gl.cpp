@@ -38,6 +38,8 @@ namespace imgui_app
 	{
 		constexpr unsigned FRAMEBUFFER = 0x8D40, COLOR_ATTACHMENT0 = 0x8CE0, FRAMEBUFFER_COMPLETE = 0x8CD5, FRAMEBUFFER_BINDING = 0x8CA6;
 		constexpr unsigned TEXTURE_BINDING_2D = 0x8069;
+		constexpr unsigned CURRENT_PROGRAM = 0x8B8D, VERTEX_ARRAY_BINDING = 0x85B5;
+		constexpr unsigned VERTEX_SHADER = 0x8B31, FRAGMENT_SHADER = 0x8B30, COMPILE_STATUS = 0x8B81, LINK_STATUS = 0x8B82;
 
 		// OpenGL 3 functions the headers of Windows do not declare, loaded at run time
 		struct Ext
@@ -49,6 +51,23 @@ namespace imgui_app
 			unsigned (APIENTRY* CheckFramebufferStatus)(unsigned) = nullptr;
 			void (APIENTRY* GenerateMipmap)(unsigned) = nullptr;
 			bool framebuffers = false;
+			unsigned (APIENTRY* CreateShader)(unsigned) = nullptr;
+			void (APIENTRY* ShaderSource)(unsigned, int, const char* const*, const int*) = nullptr;
+			void (APIENTRY* CompileShader)(unsigned) = nullptr;
+			void (APIENTRY* GetShaderiv)(unsigned, unsigned, int*) = nullptr;
+			void (APIENTRY* GetShaderInfoLog)(unsigned, int, int*, char*) = nullptr;
+			void (APIENTRY* DeleteShader)(unsigned) = nullptr;
+			unsigned (APIENTRY* CreateProgram)() = nullptr;
+			void (APIENTRY* AttachShader)(unsigned, unsigned) = nullptr;
+			void (APIENTRY* LinkProgram)(unsigned) = nullptr;
+			void (APIENTRY* GetProgramiv)(unsigned, unsigned, int*) = nullptr;
+			void (APIENTRY* DeleteProgram)(unsigned) = nullptr;
+			void (APIENTRY* UseProgram)(unsigned) = nullptr;
+			int (APIENTRY* GetUniformLocation)(unsigned, const char*) = nullptr;
+			void (APIENTRY* Uniform4fv)(int, int, const float*) = nullptr;
+			void (APIENTRY* GenVertexArrays)(int, unsigned*) = nullptr;
+			void (APIENTRY* BindVertexArray)(unsigned) = nullptr;
+			bool shaders = false;
 
 			void load()
 			{
@@ -57,6 +76,12 @@ namespace imgui_app
 				loaded = true;
 				auto get = [](auto& f, const char* name) { f = reinterpret_cast<std::remove_reference_t<decltype(f)>>(glfwGetProcAddress(name)); return f != nullptr; };
 				get(GenerateMipmap, "glGenerateMipmap");
+				shaders = get(CreateShader, "glCreateShader") & get(ShaderSource, "glShaderSource") & get(CompileShader, "glCompileShader")
+					& get(GetShaderiv, "glGetShaderiv") & get(GetShaderInfoLog, "glGetShaderInfoLog") & get(DeleteShader, "glDeleteShader")
+					& get(CreateProgram, "glCreateProgram") & get(AttachShader, "glAttachShader") & get(LinkProgram, "glLinkProgram")
+					& get(GetProgramiv, "glGetProgramiv") & get(DeleteProgram, "glDeleteProgram") & get(UseProgram, "glUseProgram")
+					& get(GetUniformLocation, "glGetUniformLocation") & get(Uniform4fv, "glUniform4fv")
+					& get(GenVertexArrays, "glGenVertexArrays") & get(BindVertexArray, "glBindVertexArray");
 				framebuffers = get(GenFramebuffers, "glGenFramebuffers") & get(DeleteFramebuffers, "glDeleteFramebuffers")
 					& get(BindFramebuffer, "glBindFramebuffer") & get(FramebufferTexture2D, "glFramebufferTexture2D")
 					& get(CheckFramebufferStatus, "glCheckFramebufferStatus");
@@ -118,6 +143,33 @@ namespace imgui_app
 					glDeleteTextures(1, &_texture);
 			}
 			bool valid() const override { return _valid; }
+
+			void shade(render::Shader shader, const float* params) override
+			{
+				if (!_valid || !shader)
+					return;
+				GLint frame = 0, program = 0, array = 0;
+				glGetIntegerv(FRAMEBUFFER_BINDING, &frame);
+				glGetIntegerv(CURRENT_PROGRAM, &program);
+				glGetIntegerv(VERTEX_ARRAY_BINDING, &array);
+				// a core profile draws nothing without a vertex array, even an empty one
+				static unsigned empty = 0;
+				if (!empty)
+					ext.GenVertexArrays(1, &empty);
+				ext.BindFramebuffer(FRAMEBUFFER, _frame);
+				glViewport(0, 0, _width, _height);
+				glDisable(GL_SCISSOR_TEST);
+				glDisable(GL_BLEND);
+				glDisable(GL_DEPTH_TEST);
+				glDisable(GL_CULL_FACE);
+				ext.UseProgram((unsigned)shader);
+				ext.Uniform4fv(ext.GetUniformLocation((unsigned)shader, "param"), render::shader_params / 4, params);
+				ext.BindVertexArray(empty);
+				glDrawArrays(GL_TRIANGLES, 0, 3);
+				ext.BindVertexArray((unsigned)array);
+				ext.UseProgram((unsigned)program);
+				ext.BindFramebuffer(FRAMEBUFFER, (unsigned)frame);
+			}
 
 			void draw(ImDrawData* data) override
 			{
@@ -319,6 +371,55 @@ namespace imgui_app
 				_mipmapped.erase(id);
 				glDeleteTextures(1, &id);
 			}
+
+			render::Shader create_shader(const std::string& vertex, const std::string& fragment, std::string* error) override
+			{
+				ext.load();
+				if (!ext.shaders)
+				{
+					if (error)
+						*error = "shaders are not available";
+					return 0;
+				}
+				const unsigned program = ext.CreateProgram();
+				for (const auto& [type, source] : { std::pair{ VERTEX_SHADER, &vertex }, std::pair{ FRAGMENT_SHADER, &fragment } })
+				{
+					const unsigned s = ext.CreateShader(type);
+					const char* text = source->c_str();
+					ext.ShaderSource(s, 1, &text, nullptr);
+					ext.CompileShader(s);
+					int ok = 0;
+					ext.GetShaderiv(s, COMPILE_STATUS, &ok);
+					if (!ok)
+					{
+						char log[2048] = "";
+						ext.GetShaderInfoLog(s, sizeof(log), nullptr, log);
+						if (error)
+							*error = log;
+						if (this->log)
+							this->log(std::string("shader error: ") + log);
+						ext.DeleteShader(s);
+						ext.DeleteProgram(program);
+						return 0;
+					}
+					ext.AttachShader(program, s);
+					ext.DeleteShader(s);		// freed with the program
+				}
+				ext.LinkProgram(program);
+				int ok = 0;
+				ext.GetProgramiv(program, LINK_STATUS, &ok);
+				if (!ok)
+				{
+					if (error)
+						*error = "the shader does not link";
+					ext.DeleteProgram(program);
+					return 0;
+				}
+				if (this->log)
+					this->log("shader compiled");
+				return program;
+			}
+			void destroy_shader(render::Shader shader) override { ext.DeleteProgram((unsigned)shader); }
 
 			std::unique_ptr<render::Target> create_target(int width, int height) override
 			{
