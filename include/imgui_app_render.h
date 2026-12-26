@@ -65,7 +65,7 @@ namespace imgui_app::render
 		// Draws the data into the target, cleared to black first; `data` is laid out for the size of the target (scale 1)
 		virtual void draw(ImDrawData* data) = 0;
 		// Draws the shader over the whole target; `params` holds shader_params floats, `images` the textures of create_texture()
-		// read as image0 and following (in OpenGL, the picture of another target would be read upside down)
+		// read as image0 and following. The texture() of another target drawn by shade() can be one of them.
 		virtual void shade(Shader shader, const float* params, const ImTextureID* images = nullptr, int count = 0) = 0;
 		// The picture as RGBA, rows from the top
 		virtual bool read(std::vector<uint8_t>& rgba) = 0;
@@ -74,7 +74,9 @@ namespace imgui_app::render
 		virtual ImVec2 uv0() const = 0;
 		virtual ImVec2 uv1() const = 0;
 	};
-	std::unique_ptr<Target> create_target(int width, int height);
+	// `floating`: 16-bit floats instead of bytes, for the values a shader keeps from a picture to the next; such a target
+	// is written by shade() only and cannot be read()
+	std::unique_ptr<Target> create_target(int width, int height, bool floating = false);
 
 	// ---- The window ----
 

@@ -54,12 +54,13 @@ namespace imgui_app
 		{
 			if (!g_backend)
 				return 0;
-			// one triangle larger than the target; OpenGL draws from the bottom, hence the sign of y
+			// one triangle larger than the target. In both APIs uv (0, 0) lands on the first row of the texture, as for the
+			// textures of create_texture(): a picture drawn by a shader is read by another one the same way
 			const bool vulkan = std::strcmp(g_backend->name(), "Vulkan") == 0;
 			const std::string head = vulkan ? "#version 450\n" : "#version 330 core\n";
 			const std::string vertex = head + (vulkan ? "layout(location = 0) out vec2 uv_;\n" : "out vec2 uv_;\n")
 				+ "void main() { int i = " + (vulkan ? "gl_VertexIndex" : "gl_VertexID") + "; uv_ = vec2((i << 1) & 2, i & 2);"
-				+ " gl_Position = vec4(uv_.x * 2.0 - 1.0, " + (vulkan ? "uv_.y * 2.0 - 1.0" : "1.0 - uv_.y * 2.0") + ", 0.0, 1.0); }\n";
+				+ " gl_Position = vec4(uv_.x * 2.0 - 1.0, " + "uv_.y * 2.0 - 1.0, 0.0, 1.0); }\n";
 			const std::string fragment = head
 				+ (vulkan ? "layout(push_constant) uniform Params { vec4 param[8]; };\nlayout(location = 0) in vec2 uv_;\nlayout(location = 0) out vec4 color_;\n"
 					: "uniform vec4 param[8];\nin vec2 uv_;\nout vec4 color_;\n")
@@ -77,9 +78,9 @@ namespace imgui_app
 				g_backend->destroy_shader(shader);
 		}
 
-		std::unique_ptr<Target> create_target(int width, int height)
+		std::unique_ptr<Target> create_target(int width, int height, bool floating)
 		{
-			return g_backend ? g_backend->create_target(width, height) : nullptr;
+			return g_backend ? g_backend->create_target(width, height, floating) : nullptr;
 		}
 
 		bool read_window(std::vector<uint8_t>& rgba, int& width, int& height)

@@ -52,7 +52,7 @@ namespace imgui_app
 		virtual ImTextureID create_texture(int width, int height, render::Format format, bool mipmaps, bool opaque, const void* pixels, int stride) = 0;
 		virtual void update_texture(ImTextureID texture, int width, int height, render::Format format, const void* pixels, int stride) = 0;
 		virtual void destroy_texture(ImTextureID texture) = 0;
-		virtual std::unique_ptr<render::Target> create_target(int width, int height) = 0;
+		virtual std::unique_ptr<render::Target> create_target(int width, int height, bool floating) = 0;
 		// `vertex` and `fragment` are complete sources in the GLSL of the API
 		virtual render::Shader create_shader(const std::string& vertex, const std::string& fragment, std::string* error) = 0;
 		virtual void destroy_shader(render::Shader shader) = 0;

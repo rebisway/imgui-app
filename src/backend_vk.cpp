@@ -539,13 +539,15 @@ namespace imgui_app
 				_images.erase(it);
 			}
 
-			std::unique_ptr<render::Target> create_target(int width, int height) override;
+			std::unique_ptr<render::Target> create_target(int width, int height, bool floating) override;
 
 			// A shader of render::create_shader(): a pipeline which draws one triangle, for the passes of the targets
+			static constexpr VkFormat float_format = VK_FORMAT_R16G16B16A16_SFLOAT;
+
 			struct Effect
 			{
 				VkPipelineLayout layout = VK_NULL_HANDLE;
-				VkPipeline pipeline = VK_NULL_HANDLE;
+				VkPipeline pipeline[2]{};				// for the targets of bytes, and of floats
 				// its textures: one set, written again before each draw (the draws wait for their end)
 				VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
 				VkDescriptorPool pool = VK_NULL_HANDLE;
@@ -564,12 +566,20 @@ namespace imgui_app
 				VkWriteDescriptorSet writes[render::shader_images]{};
 				for (int i = 0; i < render::shader_images; i++)
 				{
-					auto it = i < count ? _images.find(images[i]) : _images.end();
-					if (it == _images.end())
-						it = _images.find(_black);
-					if (it == _images.end())
+					VkImageView view = VK_NULL_HANDLE;
+					if (i < count)
+					{
+						if (const auto t = _images.find(images[i]); t != _images.end())
+							view = t->second.view;
+						else if (const auto o = _target_views.find(images[i]); o != _target_views.end())
+							view = o->second;
+					}
+					if (!view)
+						if (const auto black = _images.find(_black); black != _images.end())
+							view = black->second.view;
+					if (!view)
 						return;
-					infos[i] = { _sampler, it->second.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+					infos[i] = { _sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 					writes[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
 					writes[i].dstSet = e.set;
 					writes[i].dstBinding = (uint32_t)i;
@@ -684,8 +694,6 @@ namespace imgui_app
 				VkPipelineDynamicStateCreateInfo dynamic{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
 				dynamic.dynamicStateCount = 2;
 				dynamic.pDynamicStates = states;
-				// the passes of all the targets are compatible with this one
-				const VkRenderPass pass = make_pass(_format, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 				VkGraphicsPipelineCreateInfo info{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
 				info.stageCount = 2;
 				info.pStages = stages;
@@ -697,9 +705,14 @@ namespace imgui_app
 				info.pColorBlendState = &blend;
 				info.pDynamicState = &dynamic;
 				info.layout = e->layout;
-				info.renderPass = pass;
-				const VkResult result = vkCreateGraphicsPipelines(_device, VK_NULL_HANDLE, 1, &info, nullptr, &e->pipeline);
-				vkDestroyRenderPass(_device, pass, nullptr);
+				// one pipeline per format: the passes of all the targets of a format are compatible with this one
+				VkResult result = VK_SUCCESS;
+				for (int i = 0; i < 2 && result == VK_SUCCESS; i++)
+				{
+					info.renderPass = make_pass(i ? float_format : _format, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+					result = vkCreateGraphicsPipelines(_device, VK_NULL_HANDLE, 1, &info, nullptr, &e->pipeline[i]);
+					vkDestroyRenderPass(_device, info.renderPass, nullptr);
+				}
 				for (VkShaderModule m : modules)
 					vkDestroyShaderModule(_device, m, nullptr);
 				if (result != VK_SUCCESS)
@@ -719,7 +732,8 @@ namespace imgui_app
 				if (!e || !device)
 					return;
 				_vma.defer(_submitted, [device, e]() {
-					vkDestroyPipeline(device, e->pipeline, nullptr);
+					for (VkPipeline pipeline : e->pipeline)
+						vkDestroyPipeline(device, pipeline, nullptr);
 					vkDestroyPipelineLayout(device, e->layout, nullptr);
 					vkDestroyDescriptorPool(device, e->pool, nullptr);
 					vkDestroyDescriptorSetLayout(device, e->set_layout, nullptr);
@@ -1247,6 +1261,7 @@ namespace imgui_app
 			std::string _device_name;
 			std::unordered_map<GLFWwindow*, std::unique_ptr<Surface>> _surfaces;
 			std::unordered_map<ImTextureID, Image> _images;
+			std::unordered_map<ImTextureID, VkImageView> _target_views;	// the pictures of the targets, for the shaders
 			ImTextureID _black = 0;						// read by the shaders for a missing texture
 			ImGuiContext* _main_context = nullptr;
 			GLFWwindow* _current = nullptr;
@@ -1260,14 +1275,15 @@ namespace imgui_app
 		class VkTarget : public render::Target
 		{
 		public:
-			VkTarget(VulkanBackend& b, int width, int height) : _b(b), _width(width), _height(height)
+			VkTarget(VulkanBackend& b, int width, int height, bool floating = false) : _b(b), _width(width), _height(height), _floating(floating)
 			{
 				if (!b._device || !b._format || width <= 0 || height <= 0)
 					return;
-				if (!b.make_image(_image, width, height, b._format, 1,
+				const VkFormat format = floating ? VulkanBackend::float_format : b._format;
+				if (!b.make_image(_image, width, height, format, 1,
 					VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, false))
 					return;
-				_pass = b.make_pass(b._format, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+				_pass = b.make_pass(format, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 				VkFramebufferCreateInfo fb{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
 				fb.renderPass = _pass;
 				fb.attachmentCount = 1;
@@ -1280,6 +1296,8 @@ namespace imgui_app
 				VulkanBackend::MainContext scope(b._main_context);
 				_image.set = IMGUI_APP_ADD_TEXTURE(b._sampler, _image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 				_valid = _image.set != VK_NULL_HANDLE;
+				if (_valid)
+					b._target_views[(ImTextureID)_image.set] = _image.view;
 			}
 
 			~VkTarget() override
@@ -1288,6 +1306,7 @@ namespace imgui_app
 					return;
 				// a frame in flight cannot read it (it is not in the windows), but its descriptor may be in a list of ImGui
 				VulkanBackend* b = &_b;
+				_b._target_views.erase((ImTextureID)_image.set);
 				const VkFramebuffer frame = _frame;
 				const VkRenderPass pass = _pass;
 				Image image = _image;
@@ -1323,7 +1342,7 @@ namespace imgui_app
 				const VkRect2D scissor{ { 0, 0 }, { (uint32_t)_width, (uint32_t)_height } };
 				vkCmdSetViewport(c, 0, 1, &viewport);
 				vkCmdSetScissor(c, 0, 1, &scissor);
-				vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, e->pipeline);
+				vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, e->pipeline[_floating ? 1 : 0]);
 				vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, e->layout, 0, 1, &e->set, 0, nullptr);
 				vkCmdPushConstants(c, e->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, render::shader_params * sizeof(float), params);
 				vkCmdDraw(c, 3, 1, 0, 0);
@@ -1333,7 +1352,7 @@ namespace imgui_app
 
 			void draw(ImDrawData* data) override
 			{
-				if (!_valid)
+				if (!_valid || _floating)
 					return;
 				if (!data->OwnerViewport)
 					data->OwnerViewport = ImGui::GetMainViewport();
@@ -1355,7 +1374,7 @@ namespace imgui_app
 
 			bool read(std::vector<uint8_t>& rgba) override
 			{
-				if (!_valid)
+				if (!_valid || _floating)
 					return false;
 				const VkDeviceSize size = (VkDeviceSize)_width * _height * 4;
 				Buffer buffer;
@@ -1390,15 +1409,16 @@ namespace imgui_app
 		private:
 			VulkanBackend& _b;
 			int _width, _height;
+			bool _floating;
 			Image _image;
 			VkRenderPass _pass = VK_NULL_HANDLE;
 			VkFramebuffer _frame = VK_NULL_HANDLE;
 			bool _valid = false;
 		};
 
-		std::unique_ptr<render::Target> VulkanBackend::create_target(int width, int height)
+		std::unique_ptr<render::Target> VulkanBackend::create_target(int width, int height, bool floating)
 		{
-			return std::make_unique<VkTarget>(*this, width, height);
+			return std::make_unique<VkTarget>(*this, width, height, floating);
 		}
 
 		bool VulkanBackend::read_window(GLFWwindow* window, std::vector<uint8_t>& rgba, int& width, int& height)

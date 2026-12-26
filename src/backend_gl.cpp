@@ -38,7 +38,7 @@ namespace imgui_app
 	{
 		constexpr unsigned FRAMEBUFFER = 0x8D40, COLOR_ATTACHMENT0 = 0x8CE0, FRAMEBUFFER_COMPLETE = 0x8CD5, FRAMEBUFFER_BINDING = 0x8CA6;
 		constexpr unsigned TEXTURE_BINDING_2D = 0x8069;
-		constexpr unsigned TEXTURE0 = 0x84C0;
+		constexpr unsigned TEXTURE0 = 0x84C0, RGBA16F = 0x881A;
 		constexpr unsigned CURRENT_PROGRAM = 0x8B8D, VERTEX_ARRAY_BINDING = 0x85B5;
 		constexpr unsigned VERTEX_SHADER = 0x8B31, FRAGMENT_SHADER = 0x8B30, COMPILE_STATUS = 0x8B81, LINK_STATUS = 0x8B82;
 
@@ -116,7 +116,7 @@ namespace imgui_app
 		class GLTarget : public render::Target
 		{
 		public:
-			GLTarget(int width, int height) : _width(width), _height(height)
+			GLTarget(int width, int height, bool floating = false) : _width(width), _height(height), _floating(floating)
 			{
 				ext.load();
 				if (!ext.framebuffers || width <= 0 || height <= 0)
@@ -130,7 +130,7 @@ namespace imgui_app
 				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-				glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+				glTexImage2D(GL_TEXTURE_2D, 0, floating ? RGBA16F : GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 				ext.GenFramebuffers(1, &_frame);
 				ext.BindFramebuffer(FRAMEBUFFER, _frame);
 				ext.FramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, GL_TEXTURE_2D, _texture, 0);
@@ -165,6 +165,7 @@ namespace imgui_app
 				glDisable(GL_BLEND);
 				glDisable(GL_DEPTH_TEST);
 				glDisable(GL_CULL_FACE);
+				_shaded = true;
 				ext.UseProgram((unsigned)shader);
 				ext.Uniform4fv(ext.GetUniformLocation((unsigned)shader, "param"), render::shader_params / 4, params);
 				// from the last unit down, which leaves the first one active
@@ -201,12 +202,13 @@ namespace imgui_app
 				glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
 				glClear(GL_COLOR_BUFFER_BIT);
 				ImGui_ImplOpenGL3_RenderDrawData(data);
+				_shaded = false;
 				ext.BindFramebuffer(FRAMEBUFFER, (unsigned)previous);
 			}
 
 			bool read(std::vector<uint8_t>& rgba) override
 			{
-				if (!_valid)
+				if (!_valid || _floating)
 					return false;
 				GLint previous = 0;
 				glGetIntegerv(FRAMEBUFFER_BINDING, &previous);
@@ -215,19 +217,21 @@ namespace imgui_app
 				glPixelStorei(GL_PACK_ALIGNMENT, 4);
 				glReadPixels(0, 0, _width, _height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
 				ext.BindFramebuffer(FRAMEBUFFER, (unsigned)previous);
-				flip(rgba, _width, _height);
+				if (!_shaded)
+					flip(rgba, _width, _height);
 				return true;
 			}
 
 			ImTextureID texture() const override { return (ImTextureID)(uintptr_t)_texture; }
-			// OpenGL rows start at the bottom
-			ImVec2 uv0() const override { return ImVec2(0.0f, 1.0f); }
-			ImVec2 uv1() const override { return ImVec2(1.0f, 0.0f); }
+			// ImGui draws from the bottom row, a shader from the first one (see render::create_shader)
+			ImVec2 uv0() const override { return ImVec2(0.0f, _shaded ? 0.0f : 1.0f); }
+			ImVec2 uv1() const override { return ImVec2(1.0f, _shaded ? 1.0f : 0.0f); }
 
 		private:
 			int _width, _height;
 			GLuint _texture = 0, _frame = 0;
 			bool _valid = false;
+			bool _shaded = false, _floating = false;
 		};
 
 		class OpenGLBackend : public Backend
@@ -439,9 +443,9 @@ namespace imgui_app
 			}
 			void destroy_shader(render::Shader shader) override { ext.DeleteProgram((unsigned)shader); }
 
-			std::unique_ptr<render::Target> create_target(int width, int height) override
+			std::unique_ptr<render::Target> create_target(int width, int height, bool floating) override
 			{
-				return std::make_unique<GLTarget>(width, height);
+				return std::make_unique<GLTarget>(width, height, floating);
 			}
 
 		private:
