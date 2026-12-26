@@ -67,7 +67,42 @@ namespace imgui_app
 				+ samplers(vulkan)
 				+ "#line 1\n" + source + "\nvoid main() { color_ = shade(uv_); }\n";
 			g_backend->shader_cache = g_shader_cache;
-			return g_backend->create_shader(vertex, fragment, error);
+			return g_backend->create_shader(vertex, fragment, false, error);
+		}
+
+		Shader create_mesh_shader(const std::string& source, std::string* error)
+		{
+			if (!g_backend)
+				return 0;
+			const bool vulkan = std::strcmp(g_backend->name(), "Vulkan") == 0;
+			const std::string head = std::string(vulkan ? "#version 450\n" : "#version 330 core\n")
+				+ (vulkan ? "layout(push_constant) uniform Params { vec4 param[8]; };\n" : "uniform vec4 param[8];\n");
+			// the values passed from the vertices to the pixels
+			auto passed = [vulkan](const char* way) {
+				std::string text;
+				const char* const names[] = { "vec3 position_", "vec3 normal_", "vec2 uv_" };
+				for (int i = 0; i < 3; i++)
+					text += (vulkan ? "layout(location = " + std::to_string(i) + ") " : std::string()) + way + " " + names[i] + ";\n";
+				return text;
+			};
+			const std::string vertex = head
+				+ "layout(location = 0) in vec3 at_;\nlayout(location = 1) in vec3 way_;\nlayout(location = 2) in vec2 tex_;\n" + passed("out")
+				+ "void main() { position_ = at_; normal_ = way_; uv_ = tex_; gl_Position = mat4(param[4], param[5], param[6], param[7]) * vec4(at_, 1.0); }\n";
+			const std::string fragment = head + passed("in") + (vulkan ? "layout(location = 0) " : "") + "out vec4 color_;\n"
+				+ "#line 1\n" + source + "\nvoid main() { color_ = shade(position_, normal_, uv_); }\n";
+			g_backend->shader_cache = g_shader_cache;
+			return g_backend->create_shader(vertex, fragment, true, error);
+		}
+
+		Mesh create_mesh(const Vertex* vertices, int count)
+		{
+			return g_backend && count > 0 ? g_backend->create_mesh(vertices, count) : 0;
+		}
+
+		void destroy_mesh(Mesh mesh)
+		{
+			if (g_backend && mesh)
+				g_backend->destroy_mesh(mesh);
 		}
 
 		void set_shader_cache(const std::string& folder) { g_shader_cache = folder; }

@@ -39,6 +39,15 @@ namespace imgui_app
 		constexpr unsigned FRAMEBUFFER = 0x8D40, COLOR_ATTACHMENT0 = 0x8CE0, FRAMEBUFFER_COMPLETE = 0x8CD5, FRAMEBUFFER_BINDING = 0x8CA6;
 		constexpr unsigned TEXTURE_BINDING_2D = 0x8069;
 		constexpr unsigned TEXTURE0 = 0x84C0, RGBA16F = 0x881A;
+		constexpr unsigned ARRAY_BUFFER = 0x8892, STATIC_DRAW = 0x88E4, RENDERBUFFER = 0x8D41, DEPTH_ATTACHMENT = 0x8D00;
+		constexpr unsigned DEPTH_COMPONENT16 = 0x81A5, ARRAY_BUFFER_BINDING = 0x8894;
+
+		// A mesh of render::create_mesh()
+		struct GLMesh
+		{
+			unsigned array = 0, buffer = 0;
+			int count = 0;
+		};
 		constexpr unsigned CURRENT_PROGRAM = 0x8B8D, VERTEX_ARRAY_BINDING = 0x85B5;
 		constexpr unsigned VERTEX_SHADER = 0x8B31, FRAGMENT_SHADER = 0x8B30, COMPILE_STATUS = 0x8B81, LINK_STATUS = 0x8B82;
 
@@ -70,6 +79,18 @@ namespace imgui_app
 			void (APIENTRY* ActiveTexture)(unsigned) = nullptr;
 			void (APIENTRY* GenVertexArrays)(int, unsigned*) = nullptr;
 			void (APIENTRY* BindVertexArray)(unsigned) = nullptr;
+			void (APIENTRY* GenBuffers)(int, unsigned*) = nullptr;
+			void (APIENTRY* BindBuffer)(unsigned, unsigned) = nullptr;
+			void (APIENTRY* BufferData)(unsigned, std::ptrdiff_t, const void*, unsigned) = nullptr;
+			void (APIENTRY* DeleteBuffers)(int, const unsigned*) = nullptr;
+			void (APIENTRY* DeleteVertexArrays)(int, const unsigned*) = nullptr;
+			void (APIENTRY* VertexAttribPointer)(unsigned, int, unsigned, unsigned char, int, const void*) = nullptr;
+			void (APIENTRY* EnableVertexAttribArray)(unsigned) = nullptr;
+			void (APIENTRY* GenRenderbuffers)(int, unsigned*) = nullptr;
+			void (APIENTRY* BindRenderbuffer)(unsigned, unsigned) = nullptr;
+			void (APIENTRY* RenderbufferStorage)(unsigned, unsigned, int, int) = nullptr;
+			void (APIENTRY* FramebufferRenderbuffer)(unsigned, unsigned, unsigned, unsigned) = nullptr;
+			void (APIENTRY* DeleteRenderbuffers)(int, const unsigned*) = nullptr;
 			bool shaders = false;
 
 			void load()
@@ -84,7 +105,13 @@ namespace imgui_app
 					& get(CreateProgram, "glCreateProgram") & get(AttachShader, "glAttachShader") & get(LinkProgram, "glLinkProgram")
 					& get(GetProgramiv, "glGetProgramiv") & get(DeleteProgram, "glDeleteProgram") & get(UseProgram, "glUseProgram")
 					& get(GetUniformLocation, "glGetUniformLocation") & get(Uniform4fv, "glUniform4fv") & get(Uniform1i, "glUniform1i") & get(ActiveTexture, "glActiveTexture")
-					& get(GenVertexArrays, "glGenVertexArrays") & get(BindVertexArray, "glBindVertexArray");
+					& get(GenVertexArrays, "glGenVertexArrays") & get(BindVertexArray, "glBindVertexArray")
+					& get(GenBuffers, "glGenBuffers") & get(BindBuffer, "glBindBuffer") & get(BufferData, "glBufferData")
+					& get(DeleteBuffers, "glDeleteBuffers") & get(DeleteVertexArrays, "glDeleteVertexArrays")
+					& get(VertexAttribPointer, "glVertexAttribPointer") & get(EnableVertexAttribArray, "glEnableVertexAttribArray")
+					& get(GenRenderbuffers, "glGenRenderbuffers") & get(BindRenderbuffer, "glBindRenderbuffer")
+					& get(RenderbufferStorage, "glRenderbufferStorage") & get(FramebufferRenderbuffer, "glFramebufferRenderbuffer")
+					& get(DeleteRenderbuffers, "glDeleteRenderbuffers");
 				framebuffers = get(GenFramebuffers, "glGenFramebuffers") & get(DeleteFramebuffers, "glDeleteFramebuffers")
 					& get(BindFramebuffer, "glBindFramebuffer") & get(FramebufferTexture2D, "glFramebufferTexture2D")
 					& get(CheckFramebufferStatus, "glCheckFramebufferStatus");
@@ -140,12 +167,52 @@ namespace imgui_app
 			}
 			~GLTarget() override
 			{
+				if (_depth)
+					ext.DeleteRenderbuffers(1, &_depth);
 				if (_frame)
 					ext.DeleteFramebuffers(1, &_frame);
 				if (_texture)
 					glDeleteTextures(1, &_texture);
 			}
 			bool valid() const override { return _valid; }
+
+			void draw_mesh(render::Shader shader, render::Mesh mesh, const float* params, const float* clear) override
+			{
+				const GLMesh* m = (const GLMesh*)mesh;
+				if (!_valid || !shader || !m)
+					return;
+				GLint frame = 0, program = 0, array = 0;
+				glGetIntegerv(FRAMEBUFFER_BINDING, &frame);
+				glGetIntegerv(CURRENT_PROGRAM, &program);
+				glGetIntegerv(VERTEX_ARRAY_BINDING, &array);
+				ext.BindFramebuffer(FRAMEBUFFER, _frame);
+				if (!_depth)							// made at the first mesh
+				{
+					ext.GenRenderbuffers(1, &_depth);
+					ext.BindRenderbuffer(RENDERBUFFER, _depth);
+					ext.RenderbufferStorage(RENDERBUFFER, DEPTH_COMPONENT16, _width, _height);
+					ext.FramebufferRenderbuffer(FRAMEBUFFER, DEPTH_ATTACHMENT, RENDERBUFFER, _depth);
+					ext.BindRenderbuffer(RENDERBUFFER, 0);
+				}
+				glViewport(0, 0, _width, _height);
+				glDisable(GL_SCISSOR_TEST);
+				glDisable(GL_BLEND);
+				glDisable(GL_CULL_FACE);
+				glEnable(GL_DEPTH_TEST);
+				glDepthFunc(GL_LESS);
+				glDepthMask(GL_TRUE);
+				glClearColor(clear[0], clear[1], clear[2], clear[3]);
+				glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+				_shaded = true;
+				ext.UseProgram((unsigned)shader);
+				ext.Uniform4fv(ext.GetUniformLocation((unsigned)shader, "param"), render::shader_params / 4, params);
+				ext.BindVertexArray(m->array);
+				glDrawArrays(GL_TRIANGLES, 0, m->count);
+				glDisable(GL_DEPTH_TEST);
+				ext.BindVertexArray((unsigned)array);
+				ext.UseProgram((unsigned)program);
+				ext.BindFramebuffer(FRAMEBUFFER, (unsigned)frame);
+			}
 
 			void shade(render::Shader shader, const float* params, const ImTextureID* images, int count) override
 			{
@@ -232,6 +299,7 @@ namespace imgui_app
 			GLuint _texture = 0, _frame = 0;
 			bool _valid = false;
 			bool _shaded = false, _floating = false;
+			unsigned _depth = 0;
 		};
 
 		class OpenGLBackend : public Backend
@@ -394,7 +462,7 @@ namespace imgui_app
 				glDeleteTextures(1, &id);
 			}
 
-			render::Shader create_shader(const std::string& vertex, const std::string& fragment, std::string* error) override
+			render::Shader create_shader(const std::string& vertex, const std::string& fragment, bool, std::string* error) override
 			{
 				ext.load();
 				if (!ext.shaders)
@@ -442,6 +510,42 @@ namespace imgui_app
 				return program;
 			}
 			void destroy_shader(render::Shader shader) override { ext.DeleteProgram((unsigned)shader); }
+
+			render::Mesh create_mesh(const render::Vertex* vertices, int count) override
+			{
+				ext.load();
+				if (!ext.shaders)
+					return 0;
+				GLint array = 0, buffer = 0;
+				glGetIntegerv(VERTEX_ARRAY_BINDING, &array);
+				glGetIntegerv(ARRAY_BUFFER_BINDING, &buffer);
+				GLMesh* m = new GLMesh;
+				m->count = count;
+				ext.GenVertexArrays(1, &m->array);
+				ext.GenBuffers(1, &m->buffer);
+				ext.BindVertexArray(m->array);
+				ext.BindBuffer(ARRAY_BUFFER, m->buffer);
+				ext.BufferData(ARRAY_BUFFER, (std::ptrdiff_t)(count * sizeof(render::Vertex)), vertices, STATIC_DRAW);
+				const int sizes[] = { 3, 3, 2 };
+				size_t offset = 0;
+				for (unsigned i = 0; i < 3; i++)
+				{
+					ext.EnableVertexAttribArray(i);
+					ext.VertexAttribPointer(i, sizes[i], GL_FLOAT, GL_FALSE, sizeof(render::Vertex), (const void*)offset);
+					offset += sizes[i] * sizeof(float);
+				}
+				ext.BindVertexArray((unsigned)array);
+				ext.BindBuffer(ARRAY_BUFFER, (unsigned)buffer);
+				return (render::Mesh)m;
+			}
+
+			void destroy_mesh(render::Mesh mesh) override
+			{
+				GLMesh* m = (GLMesh*)mesh;
+				ext.DeleteVertexArrays(1, &m->array);
+				ext.DeleteBuffers(1, &m->buffer);
+				delete m;
+			}
 
 			std::unique_ptr<render::Target> create_target(int width, int height, bool floating) override
 			{

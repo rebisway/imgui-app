@@ -54,8 +54,10 @@ namespace imgui_app
 		virtual void destroy_texture(ImTextureID texture) = 0;
 		virtual std::unique_ptr<render::Target> create_target(int width, int height, bool floating) = 0;
 		// `vertex` and `fragment` are complete sources in the GLSL of the API
-		virtual render::Shader create_shader(const std::string& vertex, const std::string& fragment, std::string* error) = 0;
+		virtual render::Shader create_shader(const std::string& vertex, const std::string& fragment, bool mesh, std::string* error) = 0;
 		virtual void destroy_shader(render::Shader shader) = 0;
+		virtual render::Mesh create_mesh(const render::Vertex* vertices, int count) = 0;
+		virtual void destroy_mesh(render::Mesh mesh) = 0;
 
 		// The scene layer; null when this graphics API cannot draw a scene (Config::scene then leaves it out of the choice)
 		virtual SceneDevice* scene_device() { return nullptr; }
