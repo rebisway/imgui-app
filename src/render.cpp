@@ -23,6 +23,7 @@ namespace imgui_app
 	{
 		const char* api_name() { return g_backend ? g_backend->name() : ""; }
 		std::string device_name() { return g_backend ? g_backend->device_name() : std::string(); }
+		std::vector<std::string> device_names() { return g_backend ? g_backend->cards : std::vector<std::string>(); }
 		void set_vsync(bool on) { if (g_backend) g_backend->set_vsync(on); }
 
 		ImTextureID create_texture(int width, int height, Format format, bool mipmaps, bool opaque, const void* pixels, int stride)

@@ -60,6 +60,7 @@ namespace imgui_app
 	struct Config
 	{
 		Renderer renderer = Renderer::Auto;		// also --renderer auto|opengl|vulkan, or the environment variable IMGUI_APP_RENDERER
+		std::string graphics_card;				// Vulkan: one of render::device_names(); empty or absent: the most capable one
 		Theme theme;
 		bool scene = false;						// the application draws a scene (Application::scene()): only the graphics APIs which can are tried
 		std::string title = "imgui-app";

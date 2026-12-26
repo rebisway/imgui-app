@@ -32,6 +32,7 @@ namespace imgui_app
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 #include <unordered_map>
@@ -153,6 +154,15 @@ namespace imgui_app
 
 			bool create_device()
 			{
+				// on laptops with two cards, this layer of the AMD driver hides one of them; the choice is made here instead.
+				// A value already set in the environment is kept.
+				const char* const hide = "DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1";
+				if (!std::getenv(hide))
+#ifdef _WIN32
+					_putenv_s(hide, "1");
+#else
+					setenv(hide, "1", 0);
+#endif
 				if (volkInitialize() != VK_SUCCESS)
 				{
 					note("Vulkan: the library is not installed");
@@ -209,6 +219,7 @@ namespace imgui_app
 				std::vector<VkPhysicalDevice> cards(n);
 				vkEnumeratePhysicalDevices(_instance, &n, cards.data());
 				int best = -1;
+				this->cards.clear();
 				bool portability = false;
 				for (VkPhysicalDevice card : cards)
 				{
@@ -233,12 +244,17 @@ namespace imgui_app
 						swapchain |= !std::strcmp(x.extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
 						subset |= !std::strcmp(x.extensionName, "VK_KHR_portability_subset");
 					}
-					if (family == UINT32_MAX || !swapchain)
-						continue;
 					VkPhysicalDeviceProperties properties;
 					vkGetPhysicalDeviceProperties(card, &properties);
-					const int score = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 1000
-						: properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 100 : 10;
+					if (family == UINT32_MAX || !swapchain)
+					{
+						note(std::string("Vulkan: ") + properties.deviceName + (swapchain ? " cannot show windows" : " has no swapchain") + ", left out");
+						continue;
+					}
+					this->cards.push_back(properties.deviceName);
+					// the chosen one comes before any other
+					const int score = (preferred_card == properties.deviceName ? 10000 : 0) + (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 1000
+						: properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 100 : 10);
 					if (score > best)
 					{
 						best = score;

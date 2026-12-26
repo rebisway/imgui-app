@@ -386,6 +386,7 @@ namespace imgui_app
 		for (std::unique_ptr<Backend>& candidate : candidates)
 		{
 			candidate->log = log;
+			candidate->preferred_card = config.graphics_card;
 			glfwDefaultWindowHints();
 			candidate->window_hints();
 			GLFWwindow* window = glfwCreateWindow(config.width, config.height, config.title.c_str(), nullptr, nullptr);

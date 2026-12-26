@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 struct GLFWwindow;
 
@@ -25,6 +26,8 @@ namespace imgui_app
 		virtual const char* name() const = 0;
 		// The graphics device in use, when the API names one
 		virtual std::string device_name() const { return std::string(); }
+		std::string preferred_card;				// Config::graphics_card
+		std::vector<std::string> cards;			// render::device_names()
 		// Diagnostics; set by run() before anything else
 		std::function<void(const std::string&)> log;
 		std::string shader_cache;					// see render::set_shader_cache()

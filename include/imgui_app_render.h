@@ -23,6 +23,8 @@ namespace imgui_app::render
 	const char* api_name();
 	// The graphics card and its driver as the API reports them, e.g. "NVIDIA GeForce RTX 4060 (NVIDIA 581.15)"
 	std::string device_name();
+	// The cards which can draw the windows, for Config::graphics_card; empty where the API leaves the choice to the system (OpenGL)
+	std::vector<std::string> device_names();
 
 	// Waits for the vertical blank before showing a frame (the default) or not (as fast as the frames are drawn)
 	void set_vsync(bool on);
