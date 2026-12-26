@@ -62,8 +62,8 @@ namespace imgui_app::render
 	using Mesh = std::uintptr_t;
 	Mesh create_mesh(const Vertex* vertices, int count);
 	void destroy_mesh(Mesh mesh);
-	// A shader of meshes: GLSL which defines  vec4 shade(vec3 position, vec3 normal, vec2 uv). It reads param[0] to
-	// param[3]; param[4] to param[7] are the columns of the matrix from the mesh to clip space, where y = -1 is the top of
+	// A shader of meshes: GLSL which defines  vec4 shade(vec3 position, vec3 normal, vec2 uv). It reads image0 to image3,
+	// param[0] to param[3]; param[4] to param[7] are the columns of the matrix from the mesh to clip space, where y = -1 is the top of
 	// the picture and z goes from 0 (near) to 1. Destroyed by destroy_shader().
 	Shader create_mesh_shader(const std::string& source, std::string* error = nullptr);
 
@@ -80,7 +80,8 @@ namespace imgui_app::render
 		// read as image0 and following. The texture() of another target drawn by shade() can be one of them.
 		virtual void shade(Shader shader, const float* params, const ImTextureID* images = nullptr, int count = 0) = 0;
 		// Draws the mesh, hidden parts removed, over the colour `clear`; `shader` comes from create_mesh_shader()
-		virtual void draw_mesh(Shader shader, Mesh mesh, const float* params, const float* clear) = 0;
+		virtual void draw_mesh(Shader shader, Mesh mesh, const float* params, const float* clear,
+			const ImTextureID* images = nullptr, int count = 0) = 0;
 		// The picture as RGBA, rows from the top
 		virtual bool read(std::vector<uint8_t>& rgba) = 0;
 		// The picture as a texture, to show with AddImage; uv0 and uv1 are the corners to give so that it is upright

@@ -88,7 +88,7 @@ namespace imgui_app
 			const std::string vertex = head
 				+ "layout(location = 0) in vec3 at_;\nlayout(location = 1) in vec3 way_;\nlayout(location = 2) in vec2 tex_;\n" + passed("out")
 				+ "void main() { position_ = at_; normal_ = way_; uv_ = tex_; gl_Position = mat4(param[4], param[5], param[6], param[7]) * vec4(at_, 1.0); }\n";
-			const std::string fragment = head + passed("in") + (vulkan ? "layout(location = 0) " : "") + "out vec4 color_;\n"
+			const std::string fragment = head + passed("in") + samplers(vulkan) + (vulkan ? "layout(location = 0) " : "") + "out vec4 color_;\n"
 				+ "#line 1\n" + source + "\nvoid main() { color_ = shade(position_, normal_, uv_); }\n";
 			g_backend->shader_cache = g_shader_cache;
 			return g_backend->create_shader(vertex, fragment, true, error);

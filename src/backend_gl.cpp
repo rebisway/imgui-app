@@ -176,7 +176,31 @@ namespace imgui_app
 			}
 			bool valid() const override { return _valid; }
 
-			void draw_mesh(render::Shader shader, render::Mesh mesh, const float* params, const float* clear) override
+			// Gives the program its textures; `bound` receives the ones the units had
+			static void bind_images(unsigned program, const ImTextureID* images, int count, GLint* bound)
+			{
+				// from the last unit down, which leaves the first one active
+				for (int i = render::shader_images - 1; i >= 0; i--)
+				{
+					ext.ActiveTexture(TEXTURE0 + i);
+					glGetIntegerv(TEXTURE_BINDING_2D, &bound[i]);
+					glBindTexture(GL_TEXTURE_2D, i < count ? id_of(images[i]) : 0);
+					const std::string name = "image" + std::to_string(i);
+					ext.Uniform1i(ext.GetUniformLocation(program, name.c_str()), i);
+				}
+			}
+
+			static void restore_images(const GLint* bound)
+			{
+				for (int i = render::shader_images - 1; i >= 0; i--)
+				{
+					ext.ActiveTexture(TEXTURE0 + i);
+					glBindTexture(GL_TEXTURE_2D, (GLuint)bound[i]);
+				}
+			}
+
+			void draw_mesh(render::Shader shader, render::Mesh mesh, const float* params, const float* clear,
+				const ImTextureID* images, int count) override
 			{
 				const GLMesh* m = (const GLMesh*)mesh;
 				if (!_valid || !shader || !m)
@@ -207,7 +231,10 @@ namespace imgui_app
 				ext.UseProgram((unsigned)shader);
 				ext.Uniform4fv(ext.GetUniformLocation((unsigned)shader, "param"), render::shader_params / 4, params);
 				ext.BindVertexArray(m->array);
+				GLint bound[render::shader_images]{};
+				bind_images((unsigned)shader, images, count, bound);
 				glDrawArrays(GL_TRIANGLES, 0, m->count);
+				restore_images(bound);
 				glDisable(GL_DEPTH_TEST);
 				ext.BindVertexArray((unsigned)array);
 				ext.UseProgram((unsigned)program);
@@ -235,23 +262,11 @@ namespace imgui_app
 				_shaded = true;
 				ext.UseProgram((unsigned)shader);
 				ext.Uniform4fv(ext.GetUniformLocation((unsigned)shader, "param"), render::shader_params / 4, params);
-				// from the last unit down, which leaves the first one active
 				GLint bound[render::shader_images]{};
-				for (int i = render::shader_images - 1; i >= 0; i--)
-				{
-					ext.ActiveTexture(TEXTURE0 + i);
-					glGetIntegerv(TEXTURE_BINDING_2D, &bound[i]);
-					glBindTexture(GL_TEXTURE_2D, i < count ? id_of(images[i]) : 0);
-					const std::string name = "image" + std::to_string(i);
-					ext.Uniform1i(ext.GetUniformLocation((unsigned)shader, name.c_str()), i);
-				}
+				bind_images((unsigned)shader, images, count, bound);
 				ext.BindVertexArray(empty);
 				glDrawArrays(GL_TRIANGLES, 0, 3);
-				for (int i = render::shader_images - 1; i >= 0; i--)
-				{
-					ext.ActiveTexture(TEXTURE0 + i);
-					glBindTexture(GL_TEXTURE_2D, (GLuint)bound[i]);
-				}
+				restore_images(bound);
 				ext.BindVertexArray((unsigned)array);
 				ext.UseProgram((unsigned)program);
 				ext.BindFramebuffer(FRAMEBUFFER, (unsigned)frame);
