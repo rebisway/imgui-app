@@ -87,6 +87,8 @@ namespace imgui_app::render
 		// Draws the mesh, hidden parts removed, over the colour `clear`; `shader` comes from create_mesh_shader()
 		virtual void draw_mesh(Shader shader, Mesh mesh, const float* params, const float* clear,
 			const ImTextureID* images = nullptr, int count = 0) = 0;
+		// The values of a floating target as RGBA, rows from the top; false for the other targets
+		virtual bool read_floats(std::vector<float>& rgba) = 0;
 		// The picture as RGBA, rows from the top
 		virtual bool read(std::vector<uint8_t>& rgba) = 0;
 		// The picture as a texture, to show with AddImage; uv0 and uv1 are the corners to give so that it is upright
@@ -95,7 +97,7 @@ namespace imgui_app::render
 		virtual ImVec2 uv1() const = 0;
 	};
 	// `floating`: 16-bit floats instead of bytes, for the values a shader keeps from a picture to the next; such a target
-	// is written by shade() only and cannot be read()
+	// is written by shade() only and read by read_floats()
 	std::unique_ptr<Target> create_target(int width, int height, bool floating = false);
 
 	// ---- The window ----

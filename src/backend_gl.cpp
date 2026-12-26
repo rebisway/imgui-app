@@ -307,6 +307,21 @@ namespace imgui_app
 				return true;
 			}
 
+			bool read_floats(std::vector<float>& rgba) override
+			{
+				if (!_valid || !_floating)
+					return false;
+				GLint previous = 0;
+				glGetIntegerv(FRAMEBUFFER_BINDING, &previous);
+				ext.BindFramebuffer(FRAMEBUFFER, _frame);
+				rgba.resize((size_t)_width * _height * 4);
+				glPixelStorei(GL_PACK_ALIGNMENT, 4);
+				// only a shader writes floats: the first row is the top one
+				glReadPixels(0, 0, _width, _height, GL_RGBA, GL_FLOAT, rgba.data());
+				ext.BindFramebuffer(FRAMEBUFFER, (unsigned)previous);
+				return true;
+			}
+
 			ImTextureID texture() const override { return (ImTextureID)(uintptr_t)_texture; }
 			// ImGui draws from the bottom row, a shader from the first one (see render::create_shader)
 			ImVec2 uv0() const override { return ImVec2(0.0f, _shaded ? 0.0f : 1.0f); }

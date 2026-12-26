@@ -31,6 +31,7 @@ namespace imgui_app
 #include "spirv.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1533,7 +1534,46 @@ namespace imgui_app
 			{
 				if (!_valid || _floating)
 					return false;
-				const VkDeviceSize size = (VkDeviceSize)_width * _height * 4;
+				rgba.resize((size_t)_width * _height * 4);
+				if (!copy_out(rgba.data(), 4))
+					return false;
+				if (_b._format == VK_FORMAT_B8G8R8A8_UNORM || _b._format == VK_FORMAT_B8G8R8A8_SRGB)
+					for (size_t i = 0; i + 3 < rgba.size(); i += 4)
+						std::swap(rgba[i], rgba[i + 2]);
+				return true;
+			}
+
+			bool read_floats(std::vector<float>& rgba) override
+			{
+				if (!_valid || !_floating)
+					return false;
+				std::vector<uint16_t> halves((size_t)_width * _height * 4);
+				if (!copy_out(halves.data(), 8))
+					return false;
+				rgba.resize(halves.size());
+				for (size_t i = 0; i < halves.size(); i++)
+				{
+					// 16-bit float: sign, 5 bits of exponent, 10 of fraction
+					const int exponent = (halves[i] >> 10) & 31, fraction = halves[i] & 1023;
+					const float value = exponent == 31 ? (fraction ? NAN : INFINITY)
+						: std::ldexp((float)(exponent ? fraction + 1024 : fraction), (exponent ? exponent : 1) - 25);
+					rgba[i] = halves[i] & 0x8000 ? -value : value;
+				}
+				return true;
+			}
+
+			ImTextureID texture() const override { return (ImTextureID)_image.set; }
+			// Vulkan rows start at the top
+			ImVec2 uv0() const override { return ImVec2(0.0f, 0.0f); }
+			ImVec2 uv1() const override { return ImVec2(1.0f, 1.0f); }
+
+			float clear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+
+		private:
+			// Copies the picture into `out`, `pixel` bytes per pixel, rows from the top
+			bool copy_out(void* out, int pixel)
+			{
+				const VkDeviceSize size = (VkDeviceSize)_width * _height * pixel;
 				Buffer buffer;
 				if (!_b.make_buffer(buffer, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::Host::Read))
 					return false;
@@ -1548,22 +1588,11 @@ namespace imgui_app
 					VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 				_b.end_once(c);
 				_b._vma.invalidate(buffer);
-				rgba.assign((const uint8_t*)buffer.map, (const uint8_t*)buffer.map + size);
+				std::memcpy(out, buffer.map, (size_t)size);
 				_b.free_buffer(buffer);
-				if (_b._format == VK_FORMAT_B8G8R8A8_UNORM || _b._format == VK_FORMAT_B8G8R8A8_SRGB)
-					for (size_t i = 0; i + 3 < rgba.size(); i += 4)
-						std::swap(rgba[i], rgba[i + 2]);
 				return true;
 			}
 
-			ImTextureID texture() const override { return (ImTextureID)_image.set; }
-			// Vulkan rows start at the top
-			ImVec2 uv0() const override { return ImVec2(0.0f, 0.0f); }
-			ImVec2 uv1() const override { return ImVec2(1.0f, 1.0f); }
-
-			float clear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-
-		private:
 			// The depths and the framebuffer of the meshes, made at the first one
 			bool make_depth()
 			{
