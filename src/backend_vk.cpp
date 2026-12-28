@@ -1507,12 +1507,11 @@ namespace imgui_app
 				_b.end_once(c);
 			}
 
-			void draw_mesh(render::Shader shader, render::Mesh mesh, const float* params, const float* clear_to,
+			void draw_meshes(render::Shader shader, const render::MeshDraw* draws, int draw_count, const float* clear_to,
 				const ImTextureID* images, int count) override
 			{
 				const VulkanBackend::Effect* e = (const VulkanBackend::Effect*)shader;
-				const VulkanBackend::VkMesh* m = (const VulkanBackend::VkMesh*)mesh;
-				if (!_valid || _floating || !e || !m || !make_depth())
+				if (!_valid || _floating || !e || !make_depth())
 					return;
 				_b.wait_idle();										// a frame in flight may still read the picture
 				_b.bind_images(*e, images, count);
@@ -1532,12 +1531,18 @@ namespace imgui_app
 				vkCmdSetViewport(c, 0, 1, &viewport);
 				vkCmdSetScissor(c, 0, 1, &scissor);
 				vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, e->pipeline[0]);
-				const VkDeviceSize starts[] = { 0, 0 };
-				const VkBuffer buffers[] = { m->buffer.buffer, m->instances.buffer };
 				vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, e->layout, 0, 1, &e->set, 0, nullptr);
-				vkCmdBindVertexBuffers(c, 0, 2, buffers, starts);
-				vkCmdPushConstants(c, e->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, render::shader_params * sizeof(float), params);
-				vkCmdDraw(c, m->count, m->copies, 0, 0);
+				for (int i = 0; i < draw_count; i++)
+				{
+					const VulkanBackend::VkMesh* m = (const VulkanBackend::VkMesh*)draws[i].mesh;
+					if (!m)
+						continue;
+					const VkDeviceSize starts[] = { 0, 0 };
+					const VkBuffer buffers[] = { m->buffer.buffer, m->instances.buffer };
+					vkCmdBindVertexBuffers(c, 0, 2, buffers, starts);
+					vkCmdPushConstants(c, e->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, render::shader_params * sizeof(float), draws[i].params);
+					vkCmdDraw(c, m->count, m->copies, 0, 0);
+				}
 				vkCmdEndRenderPass(c);
 				_b.end_once(c);
 			}

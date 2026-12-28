@@ -202,11 +202,10 @@ namespace imgui_app
 				}
 			}
 
-			void draw_mesh(render::Shader shader, render::Mesh mesh, const float* params, const float* clear,
+			void draw_meshes(render::Shader shader, const render::MeshDraw* draws, int draw_count, const float* clear,
 				const ImTextureID* images, int count) override
 			{
-				const GLMesh* m = (const GLMesh*)mesh;
-				if (!_valid || !shader || !m)
+				if (!_valid || !shader)
 					return;
 				GLint frame = 0, program = 0, array = 0;
 				glGetIntegerv(FRAMEBUFFER_BINDING, &frame);
@@ -232,11 +231,18 @@ namespace imgui_app
 				glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 				_shaded = true;
 				ext.UseProgram((unsigned)shader);
-				ext.Uniform4fv(ext.GetUniformLocation((unsigned)shader, "param"), render::shader_params / 4, params);
-				ext.BindVertexArray(m->array);
+				const GLint location = ext.GetUniformLocation((unsigned)shader, "param");
 				GLint bound[render::shader_images]{};
 				bind_images((unsigned)shader, images, count, bound);
-				ext.DrawArraysInstanced(GL_TRIANGLES, 0, m->count, m->copies);
+				for (int i = 0; i < draw_count; i++)
+				{
+					const GLMesh* m = (const GLMesh*)draws[i].mesh;
+					if (!m)
+						continue;
+					ext.Uniform4fv(location, render::shader_params / 4, draws[i].params);
+					ext.BindVertexArray(m->array);
+					ext.DrawArraysInstanced(GL_TRIANGLES, 0, m->count, m->copies);
+				}
 				restore_images(bound);
 				glDisable(GL_DEPTH_TEST);
 				ext.BindVertexArray((unsigned)array);

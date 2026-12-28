@@ -72,6 +72,9 @@ namespace imgui_app::render
 	// the picture and z goes from 0 (near) to 1. Destroyed by destroy_shader().
 	Shader create_mesh_shader(const std::string& source, std::string* error = nullptr);
 
+	// One mesh of a scene, with the params its shader reads
+	struct MeshDraw { Mesh mesh = 0; float params[shader_params] = {}; };
+
 	// A picture drawn off screen: ImGui draw data or a shader in, pixels or a texture out
 	class Target
 	{
@@ -85,7 +88,17 @@ namespace imgui_app::render
 		// read as image0 and following. The texture() of another target drawn by shade() can be one of them.
 		virtual void shade(Shader shader, const float* params, const ImTextureID* images = nullptr, int count = 0) = 0;
 		// Draws the mesh, hidden parts removed, over the colour `clear`; `shader` comes from create_mesh_shader()
-		virtual void draw_mesh(Shader shader, Mesh mesh, const float* params, const float* clear,
+		void draw_mesh(Shader shader, Mesh mesh, const float* params, const float* clear,
+			const ImTextureID* images = nullptr, int count = 0)
+		{
+			MeshDraw one{ mesh, {} };
+			for (int i = 0; i < shader_params; i++)
+				one.params[i] = params[i];
+			draw_meshes(shader, &one, 1, clear, images, count);
+		}
+		// Draws several meshes with one depth buffer: what is nearer hides the rest, whatever the order. The shader and the
+		// textures are common to all of them
+		virtual void draw_meshes(Shader shader, const MeshDraw* draws, int draw_count, const float* clear,
 			const ImTextureID* images = nullptr, int count = 0) = 0;
 		// The values of a floating target as RGBA, rows from the top; false for the other targets
 		virtual bool read_floats(std::vector<float>& rgba) = 0;
