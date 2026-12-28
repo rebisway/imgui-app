@@ -37,6 +37,7 @@ namespace imgui_app
 #include <cstring>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace imgui_app
@@ -319,6 +320,7 @@ namespace imgui_app
 				for (auto& [id, image] : _images)
 					free_image(image, false);
 				_images.clear();
+				release_resources();					// what the application still holds
 				if (_recorder)
 					_recorder->shutdown();					// its buffers and textures are in the allocator
 				_vma.destroy();
@@ -846,12 +848,18 @@ namespace imgui_app
 					delete m;
 					return 0;
 				}
+				_meshes.insert(m);
 				return (render::Mesh)m;
 			}
 
 			void destroy_mesh(render::Mesh mesh) override
 			{
 				VkMesh* m = (VkMesh*)mesh;
+				if (!_meshes.erase(m))
+				{
+					delete m;						// its buffers went with the device
+					return;
+				}
 				_vma.defer(_submitted, [this, m]() {
 					free_buffer(m->buffer);
 					free_buffer(m->instances);
@@ -1376,6 +1384,10 @@ namespace imgui_app
 			std::string _device_name;
 			std::unordered_map<GLFWwindow*, std::unique_ptr<Surface>> _surfaces;
 			std::unordered_map<ImTextureID, Image> _images;
+			// The targets and meshes alive, owned by the application: their memory is freed with the device
+			std::unordered_set<VkTarget*> _targets;
+			std::unordered_set<VkMesh*> _meshes;
+			void release_resources();
 			std::unordered_map<ImTextureID, VkImageView> _target_views;	// the pictures of the targets, for the shaders
 			ImTextureID _black = 0;						// read by the shaders for a missing texture
 			ImGuiContext* _main_context = nullptr;
@@ -1394,6 +1406,8 @@ namespace imgui_app
 			{
 				if (!b._device || !b._format || width <= 0 || height <= 0)
 					return;
+				b._targets.insert(this);
+				_held = true;
 				const VkFormat format = floating ? VulkanBackend::float_format : b._format;
 				if (!b.make_image(_image, width, height, format, 1,
 					VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, false))
@@ -1417,7 +1431,8 @@ namespace imgui_app
 
 			~VkTarget() override
 			{
-				if (!_b._device)
+				// the backend is not read when it released the target: it may be gone itself
+				if (!_held || !_b._targets.erase(this))
 					return;
 				// a frame in flight cannot read it (it is not in the windows), but its descriptor may be in a list of ImGui
 				VulkanBackend* b = &_b;
@@ -1444,6 +1459,25 @@ namespace imgui_app
 			}
 
 			bool valid() const override { return _valid; }
+
+			// At once, when the device goes before the target: nothing is left to draw or free afterwards
+			void release()
+			{
+				_b._target_views.erase((ImTextureID)_image.set);
+				if (_mesh_frame)
+					vkDestroyFramebuffer(_b._device, _mesh_frame, nullptr);
+				if (_mesh_pass)
+					vkDestroyRenderPass(_b._device, _mesh_pass, nullptr);
+				if (_depth.image)
+					_b.free_image(_depth, false);
+				if (_frame)
+					vkDestroyFramebuffer(_b._device, _frame, nullptr);
+				if (_pass)
+					vkDestroyRenderPass(_b._device, _pass, nullptr);
+				_b.free_image(_image, false);			// the renderer of ImGui is gone, and its descriptors with it
+				_mesh_frame = _frame = VK_NULL_HANDLE, _mesh_pass = _pass = VK_NULL_HANDLE;
+				_valid = _held = false;
+			}
 
 			void shade(render::Shader shader, const float* params, const ImTextureID* images, int count) override
 			{
@@ -1622,7 +1656,21 @@ namespace imgui_app
 			VkRenderPass _pass = VK_NULL_HANDLE;
 			VkFramebuffer _frame = VK_NULL_HANDLE;
 			bool _valid = false;
+			bool _held = false;							// its memory is still to be freed
 		};
+
+		void VulkanBackend::release_resources()
+		{
+			for (VkTarget* target : _targets)
+				target->release();
+			_targets.clear();
+			for (VkMesh* mesh : _meshes)
+			{
+				free_buffer(mesh->buffer);
+				free_buffer(mesh->instances);
+			}
+			_meshes.clear();
+		}
 
 		std::unique_ptr<render::Target> VulkanBackend::create_target(int width, int height, bool floating)
 		{
