@@ -1,0 +1,4 @@
+# Script played by: imgui_app_mesh --script example/mesh.txt
+wait 10
+shot mesh.png
+quit

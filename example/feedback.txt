@@ -1,0 +1,8 @@
+# Script played by: imgui_app_feedback --script example/feedback.txt
+wait 2
+click 160 170
+wait 60
+click 330 300
+wait 90
+shot feedback.png
+quit

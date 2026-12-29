@@ -1,5 +1,7 @@
 # API
 
+Examples and pictures: [guide](guide.md).
+
 Header: `include/imgui_app.h`, namespace `imgui_app`.
 
 ## `struct Font`
@@ -40,6 +42,7 @@ Colours (`ImVec4`, RGBA) and metrics of the interface. Defaults: dark background
 | `clear_color` | RGBA background. |
 | `script` | Test script path; empty = interactive. |
 | `renderer` | Graphics API: `Auto` (default), `OpenGL`, `Vulkan`; see below. |
+| `graphics_card` | Vulkan: one of `render::device_names()`; empty or absent: the most capable one. |
 | `scene` | The application draws a scene (`Application::scene`): only the graphics APIs which can are tried. |
 | `log` | Diagnostics sink; null = stderr. |
 
@@ -82,17 +85,71 @@ Header: `include/imgui_app_render.h`, namespace `imgui_app::render`. The applica
 | Function | Meaning |
 |---|---|
 | `const char* api_name()` | `"OpenGL"` or `"Vulkan"`. |
-| `std::string device_name()` | The graphics card (Vulkan); empty for OpenGL. |
+| `std::string device_name()` | The graphics card and its driver, as the API reports them. |
+| `std::vector<std::string> device_names()` | The cards which can draw the windows, for `Config::graphics_card`; empty for OpenGL. |
 | `void set_vsync(bool)` | Wait for the vertical blank (default) or draw as fast as possible. |
 | `ImTextureID create_texture(w, h, Format, mipmaps, opaque, pixels = nullptr, stride = 0)` | A texture from 4-byte pixels, rows from the top (`RGBA` or `BGRA`); `stride` in pixels, 0 = `w`; `pixels` null = empty, to fill with `update_texture`. `mipmaps`: smaller sizes are built; `opaque`: alpha ignored. Returns 0 on failure. |
 | `void update_texture(texture, w, h, Format, pixels, stride = 0)` | Replaces the whole picture (same size and format). |
 | `void destroy_texture(texture)` | Release it before `run()` ends (destroy the application first). |
-| `std::unique_ptr<Target> create_target(w, h)` | A picture drawn off screen. |
+| `std::unique_ptr<Target> create_target(w, h, floating = false)` | A picture drawn off screen; `floating`: 16-bit floats, written by `shade` and read by `read_floats`. |
 | `bool read_window(rgba, w, h)` | The main window as just drawn, RGBA, rows from the top. In Vulkan the frame is drawn again off screen. |
 
-`Target`: `valid()`; `draw(ImDrawData*)` (cleared to black first; the data is laid out for the size of the target, scale 1); `read(rgba)` (RGBA, rows from the top); `texture()` with `uv0()`, `uv1()` to show it with `AddImage` upright. An `ImDrawData` built by hand needs no `OwnerViewport`. A texture id is 64 bits (an OpenGL name, a Vulkan descriptor): store it as `ImTextureID`, never as `unsigned`.
+### `class Target`
+| Function | Meaning |
+|---|---|
+| `bool valid()` | False when the target could not be created. |
+| `void draw(ImDrawData*)` | Draws ImGui data, on black. The data is laid out for the size of the target, scale 1; built by hand, it needs no `OwnerViewport`. |
+| `void shade(shader, params, images = nullptr, count = 0)` | Draws a shader over the whole target. |
+| `void draw_mesh(shader, mesh, params, clear, images = nullptr, count = 0)` | Draws a mesh over the colour `clear` (RGBA), hidden parts removed. |
+| `void draw_meshes(shader, draws, draw_count, clear, images = nullptr, count = 0)` | Several meshes with one depth buffer; the shader and the images are common to all. |
+| `bool read(rgba)` | The pixels, RGBA, rows from the top. |
+| `bool read_floats(rgba)` | The values of a floating target. |
+| `texture()`, `uv0()`, `uv1()` | To show it upright with `Image` or `AddImage`, or to give it to another shader. |
 
-Compute shaders (Vulkan only, `has_compute()` tells): `create_storage(floats, data)` keeps values on the graphics card, `create_compute_shader(source, &error)` takes GLSL which defines `void compute(uint i)` and reads or writes `buffer0` to `buffer3` (arrays of `vec4`), `compute(shader, params, storages, n, count)` runs it without waiting. `request_storage` asks for the values after the next computation, `read_storage` gives them once they have arrived. A storage can also place the copies of a mesh: `MeshDraw::places`, one `Instance` per copy, is drawn without a trip through the processor.
+A texture id is 64 bits (an OpenGL name, a Vulkan descriptor): store it as `ImTextureID`, never as `unsigned`.
+
+### Shaders
+| Function | Meaning |
+|---|---|
+| `Shader create_shader(source, &error)` | GLSL which defines `vec4 shade(vec2 uv)`. 0 and the log of the compiler on failure. |
+| `Shader create_mesh_shader(source, &error)` | GLSL which defines `vec4 shade(vec3 position, vec3 normal, vec2 uv)`, for `draw_mesh` and `draw_meshes`. |
+| `void destroy_shader(shader)` | Both kinds. |
+| `void set_shader_cache(folder)` | Vulkan: keeps the compiled shaders in this folder; empty = no cache. |
+
+A shader reads `param[0]` to `param[7]` (`shader_params` = 32 floats) and `image0` to `image3`; a missing image reads as black. For a mesh, `param[4]` to `param[7]` are the columns of the matrix to clip space (y = -1 at the top, z from 0 to 1).
+
+### Meshes
+| Type or function | Meaning |
+|---|---|
+| `struct Vertex` | `position[3]`, `normal[3]`, `uv[2]`. |
+| `struct Instance` | A copy: `at[3]`, `scale`, `turn[4]` (unit quaternion x, y, z, w). |
+| `Mesh create_mesh(vertices, count, instances = nullptr, instance_count = 0)` | Triangles, three vertices each; without instances, drawn once. |
+| `void destroy_mesh(mesh)` | |
+| `bool has_instances()` | Whether copies can have a buffer of their own (Vulkan). |
+| `Instances create_instances(capacity)` | This buffer; 0 elsewhere. |
+| `void update_instances(instances, data, count)` | Replaces the first `count` copies. |
+| `void destroy_instances(instances)` | |
+
+`struct MeshDraw`, one mesh of `draw_meshes`:
+| Field | Meaning |
+|---|---|
+| `mesh`, `params` | The mesh, and the 32 floats its shader reads. |
+| `instances`, `instance_count` | Copies drawn in place of those of the mesh. |
+| `places` | Or copies placed by a compute shader: a storage with one `Instance` per copy. |
+
+### Compute
+Vulkan; elsewhere these functions do nothing or return 0.
+| Function | Meaning |
+|---|---|
+| `bool has_compute()` | Whether the card computes. |
+| `Storage create_storage(floats, data = nullptr)` | Values kept on the card; `floats` is a multiple of 4; zeros without `data`. |
+| `void update_storage(storage, data, floats)` | Replaces the first values, before the next `compute`. |
+| `void request_storage(storage)` | Asks for the values once the next `compute` which uses them is over. |
+| `bool read_storage(storage, data)` | The last values which have arrived; false when there are none newer. |
+| `void destroy_storage(storage)` | |
+| `ComputeShader create_compute_shader(source, &error)` | GLSL which defines `void compute(uint i)`; it reads and writes `buffer0` to `buffer3`, arrays of `vec4`. |
+| `bool compute(shader, params, buffers, buffer_count, count)` | Runs it for `i` from 0 to `count`, without waiting; the buffers are all different. `param[0].y` is `count`. |
+| `void destroy_compute_shader(shader)` | |
 
 ## Scene layer
 Headers: `include/imgui_app_scene.h`, `include/imgui_app_buffer.h`, namespace `imgui_app::scene`. The application draws its own 2D and 3D content behind the interface, the same whatever the graphics API: objects are made up front, the frame binds them and draws. Set `Config::scene`; the work is done in `Application::scene(Context&)`, on the thread of the loop.

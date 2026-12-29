@@ -2,7 +2,7 @@
 
 Everything a [Dear ImGui](https://github.com/ocornut/imgui) desktop application needs around its interface: window, graphics context (Vulkan or OpenGL), fonts (with CJK fallback), main loop, screenshots and a script driver to test the interface like a user.
 
-Français : [README.fr.md](README.fr.md) · API: [docs/api.md](docs/api.md)
+Français : [README.fr.md](README.fr.md) · [Guide](docs/guide.md) · [API](docs/api.md)
 
 | Evisto | Binote |
 | --- | --- |
@@ -15,7 +15,7 @@ Français : [README.fr.md](README.fr.md) · API: [docs/api.md](docs/api.md)
 - Fonts: several named fonts, a second file merged behind each, system CJK fonts merged automatically.
 - Theme: one struct of colours and metrics (dark or light, rounded, with an accent colour), applied at start or at any time.
 - Application hooks: window events (resize, mouse, keys, characters, file drop), close veto, work in the background, before and after each frame.
-- Drawing layer (`imgui_app_render.h`): textures, off-screen targets, reading of the window, vsync, the same on both APIs.
+- Drawing layer (`imgui_app_render.h`): textures, off-screen targets, fragment shaders, meshes and their copies, reading of the window, the same on both APIs; compute shaders with Vulkan.
 - Scene layer (`imgui_app_scene.h`, `imgui_app_buffer.h`): the application draws its own 2D and 3D content behind the interface with GLSL shaders, pipelines, vertex and index buffers, textures; one source for OpenGL and Vulkan.
 - Second window (`SecondWindow`): presenter screen on another monitor, with its own ImGui context.
 - Platform layer (`imgui_app_platform.h`): executable and data folders, UTF-8 paths and text files, hidden child process, file, save and folder dialogs.
@@ -36,9 +36,15 @@ target_link_libraries(app PRIVATE imgui_app)
 | --- | --- | --- |
 | `IMGUI_APP_VULKAN` | ON | Builds the Vulkan backend; OFF = OpenGL only. |
 | `IMGUI_APP_GLSLANG` | ON | Downloads and builds glslang (git and network at configuration) to compile the shaders of the scene layer to SPIR-V; OFF = the scene layer is OpenGL only. |
-| `IMGUI_APP_EXAMPLE` | OFF | Builds `imgui_app_example` and `imgui_app_scene_test`. |
+| `IMGUI_APP_EXAMPLE` | OFF | Builds the programs of `example/`. |
 
 The example: `cmake -S . -B build -DIMGUI_APP_EXAMPLE=ON`, then `imgui_app_example --script example/demo.txt`. Choose the API with `--renderer auto|opengl|vulkan` or `IMGUI_APP_RENDERER`; `imgui_app_scene_test --script example/scene_test.txt` draws the same scene on both.
+
+## Examples
+
+| [Shader](docs/guide.md#a-picture-and-a-shader) | [Waves](docs/guide.md#keeping-values-from-one-frame-to-the-next) | [Meshes](docs/guide.md#meshes-and-their-copies) | [Compute](docs/guide.md#computing-on-the-graphics-card) |
+| --- | --- | --- | --- |
+| ![shader](docs/images/shader.png) | ![feedback](docs/images/feedback.png) | ![mesh](docs/images/mesh.png) | ![compute](docs/images/compute.png) |
 
 ## Use
 

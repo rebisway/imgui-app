@@ -1,0 +1,4 @@
+# Script played by: imgui_app_shader --script example/shader.txt
+wait 20
+shot shader.png
+quit

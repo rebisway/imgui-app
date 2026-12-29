@@ -2,7 +2,7 @@
 
 Tout ce qu'une application de bureau [Dear ImGui](https://github.com/ocornut/imgui) demande hors de son interface : fenêtre, contexte graphique (Vulkan ou OpenGL), polices (avec repli CJK), boucle principale, captures d'écran et pilote par script pour tester l'interface comme un utilisateur.
 
-English: [README.md](README.md) · API : [docs/api.fr.md](docs/api.fr.md)
+English: [README.md](README.md) · [Guide](docs/guide.fr.md) · [API](docs/api.fr.md)
 
 | Evisto | Binote |
 | --- | --- |
@@ -15,7 +15,7 @@ English: [README.md](README.md) · API : [docs/api.fr.md](docs/api.fr.md)
 - Polices : plusieurs polices nommées, un second fichier fusionné derrière chacune, polices CJK du système fusionnées automatiquement.
 - Thème : une structure de couleurs et de mesures (sombre ou clair, arrondi, avec une couleur d'accent), appliquée au démarrage ou à tout moment.
 - Points d'entrée de l'application : événements de la fenêtre (taille, souris, touches, caractères, dépôt de fichiers), veto de fermeture, travail de fond, avant et après chaque image.
-- Couche de dessin (`imgui_app_render.h`) : textures, cibles hors écran, lecture de la fenêtre, synchronisation verticale, identique sur les deux API.
+- Couche de dessin (`imgui_app_render.h`) : textures, cibles hors écran, shaders de fragments, maillages et leurs copies, lecture de la fenêtre, identique sur les deux API ; shaders de calcul avec Vulkan.
 - Couche scène (`imgui_app_scene.h`, `imgui_app_buffer.h`) : l'application dessine son propre contenu 2D et 3D derrière l'interface avec des shaders GLSL, des pipelines, des tampons de sommets et d'indices, des textures ; une seule source pour OpenGL et Vulkan.
 - Seconde fenêtre (`SecondWindow`) : écran présentateur sur un autre moniteur, avec son propre contexte ImGui.
 - Couche plateforme (`imgui_app_platform.h`) : dossiers de l'exécutable et des données, chemins et fichiers texte UTF-8, processus fils masqué, dialogues d'ouverture, d'enregistrement et de dossier.
@@ -36,9 +36,15 @@ target_link_libraries(app PRIVATE imgui_app)
 | --- | --- | --- |
 | `IMGUI_APP_VULKAN` | ON | Compile le backend Vulkan ; OFF = OpenGL seul. |
 | `IMGUI_APP_GLSLANG` | ON | Télécharge et compile glslang (git et réseau à la configuration) pour compiler les shaders de la couche scène en SPIR-V ; OFF = la couche scène n'existe qu'en OpenGL. |
-| `IMGUI_APP_EXAMPLE` | OFF | Compile `imgui_app_example` et `imgui_app_scene_test`. |
+| `IMGUI_APP_EXAMPLE` | OFF | Compile les programmes de `example/`. |
 
 L'exemple : `cmake -S . -B build -DIMGUI_APP_EXAMPLE=ON`, puis `imgui_app_example --script example/demo.txt`. L'API se choisit avec `--renderer auto|opengl|vulkan` ou `IMGUI_APP_RENDERER` ; `imgui_app_scene_test --script example/scene_test.txt` dessine la même scène sur les deux.
+
+## Exemples
+
+| [Shader](docs/guide.fr.md#une-image-et-un-shader) | [Vagues](docs/guide.fr.md#garder-des-valeurs-dune-image-à-lautre) | [Maillages](docs/guide.fr.md#des-maillages-et-leurs-copies) | [Calcul](docs/guide.fr.md#calculer-sur-la-carte-graphique) |
+| --- | --- | --- | --- |
+| ![shader](docs/images/shader.png) | ![feedback](docs/images/feedback.png) | ![mesh](docs/images/mesh.png) | ![compute](docs/images/compute.png) |
 
 ## Utilisation
 

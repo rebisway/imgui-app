@@ -1,0 +1,6 @@
+# Script played by: imgui_app_interface FONT.ttf --script example/interface.txt
+open README.md
+open example/interface.txt
+wait 3
+shot interface.png
+quit

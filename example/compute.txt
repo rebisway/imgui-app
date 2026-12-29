@@ -1,0 +1,4 @@
+# Script played by: imgui_app_compute --script example/compute.txt
+wait 150
+shot compute.png
+quit

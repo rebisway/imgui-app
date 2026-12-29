@@ -1,5 +1,7 @@
 # API
 
+Exemples et captures : [guide](guide.fr.md).
+
 En-tête : `include/imgui_app.h`, espace de noms `imgui_app`.
 
 ## `struct Font`
@@ -41,6 +43,7 @@ Couleurs (`ImVec4`, RGBA) et mesures de l'interface. Par défaut : fond sombre, 
 | `script` | Chemin du script de test ; vide = interactif. |
 | `scene` | L'application dessine une scène (`Application::scene`) : seules les API graphiques qui le peuvent sont essayées. |
 | `renderer` | API graphique : `Auto` (défaut), `OpenGL`, `Vulkan` ; voir plus bas. |
+| `graphics_card` | Vulkan : une des `render::device_names()` ; vide ou absente : la plus puissante. |
 | `log` | Destination des diagnostics ; null = stderr. |
 
 ## `void parse_args(int argc, char** argv, Config&, std::vector<std::string>& rest)`
@@ -82,17 +85,71 @@ En-tête : `include/imgui_app_render.h`, espace de noms `imgui_app::render`. L'a
 | Fonction | Rôle |
 |---|---|
 | `const char* api_name()` | `"OpenGL"` ou `"Vulkan"`. |
-| `std::string device_name()` | La carte graphique (Vulkan) ; vide pour OpenGL. |
+| `std::string device_name()` | La carte graphique et son pilote, tels que l'API les nomme. |
+| `std::vector<std::string> device_names()` | Les cartes capables de dessiner les fenêtres, pour `Config::graphics_card` ; vide pour OpenGL. |
 | `void set_vsync(bool)` | Attendre le balayage vertical (par défaut) ou dessiner au plus vite. |
 | `ImTextureID create_texture(l, h, Format, mipmaps, opaque, pixels = nullptr, stride = 0)` | Une texture de pixels de 4 octets, lignes du haut vers le bas (`RGBA` ou `BGRA`) ; `stride` en pixels, 0 = `l` ; `pixels` nul = vide, à remplir par `update_texture`. `mipmaps` : les tailles réduites sont construites ; `opaque` : alpha ignoré. Retourne 0 en cas d'échec. |
 | `void update_texture(texture, l, h, Format, pixels, stride = 0)` | Remplace toute l'image (même taille, même format). |
 | `void destroy_texture(texture)` | À libérer avant la fin de `run()` (détruire d'abord l'application). |
-| `std::unique_ptr<Target> create_target(l, h)` | Une image dessinée hors écran. |
+| `std::unique_ptr<Target> create_target(l, h, floating = false)` | Une image dessinée hors écran ; `floating` : flottants de 16 bits, écrits par `shade` et relus par `read_floats`. |
 | `bool read_window(rgba, l, h)` | La fenêtre principale telle qu'elle vient d'être dessinée, RGBA, lignes du haut vers le bas. En Vulkan l'image est redessinée hors écran. |
 
-`Target` : `valid()` ; `draw(ImDrawData*)` (effacée en noir d'abord ; les données sont disposées pour la taille de la cible, échelle 1) ; `read(rgba)` (RGBA, lignes du haut vers le bas) ; `texture()` avec `uv0()`, `uv1()` pour l'afficher à l'endroit avec `AddImage`. Un `ImDrawData` construit à la main n'a pas besoin d'`OwnerViewport`. Un identifiant de texture fait 64 bits (un nom OpenGL, un descripteur Vulkan) : le garder en `ImTextureID`, jamais en `unsigned`.
+### `class Target`
+| Fonction | Rôle |
+|---|---|
+| `bool valid()` | Faux si la cible n'a pas pu être créée. |
+| `void draw(ImDrawData*)` | Dessine des données ImGui, sur fond noir. Elles sont disposées pour la taille de la cible, échelle 1 ; construites à la main, elles n'ont pas besoin d'`OwnerViewport`. |
+| `void shade(shader, params, images = nullptr, count = 0)` | Dessine un shader sur toute la cible. |
+| `void draw_mesh(shader, mesh, params, clear, images = nullptr, count = 0)` | Dessine un maillage sur la couleur `clear` (RGBA), parties cachées retirées. |
+| `void draw_meshes(shader, draws, draw_count, clear, images = nullptr, count = 0)` | Plusieurs maillages avec une seule profondeur ; le shader et les images sont communs à tous. |
+| `bool read(rgba)` | Les pixels, RGBA, lignes du haut vers le bas. |
+| `bool read_floats(rgba)` | Les valeurs d'une cible flottante. |
+| `texture()`, `uv0()`, `uv1()` | Pour l'afficher à l'endroit avec `Image` ou `AddImage`, ou la donner à un autre shader. |
 
-Shaders de calcul (Vulkan seulement, `has_compute()` le dit) : `create_storage(floats, data)` garde des valeurs sur la carte graphique, `create_compute_shader(source, &error)` prend du GLSL qui définit `void compute(uint i)` et lit ou écrit `buffer0` à `buffer3` (tableaux de `vec4`), `compute(shader, params, storages, n, count)` le lance sans attendre. `request_storage` demande les valeurs après le prochain calcul, `read_storage` les donne une fois arrivées. Une telle liste peut aussi placer les copies d’un maillage : `MeshDraw::places`, une `Instance` par copie, est dessinée sans passer par le processeur.
+Un identifiant de texture fait 64 bits (un nom OpenGL, un descripteur Vulkan) : le garder en `ImTextureID`, jamais en `unsigned`.
+
+### Shaders
+| Fonction | Rôle |
+|---|---|
+| `Shader create_shader(source, &error)` | GLSL qui définit `vec4 shade(vec2 uv)`. 0 et le journal du compilateur en cas d'échec. |
+| `Shader create_mesh_shader(source, &error)` | GLSL qui définit `vec4 shade(vec3 position, vec3 normal, vec2 uv)`, pour `draw_mesh` et `draw_meshes`. |
+| `void destroy_shader(shader)` | Pour les deux sortes. |
+| `void set_shader_cache(dossier)` | Vulkan : garde les shaders compilés dans ce dossier ; vide = aucun cache. |
+
+Un shader lit `param[0]` à `param[7]` (`shader_params` = 32 flottants) et `image0` à `image3` ; une image absente se lit en noir. Pour un maillage, `param[4]` à `param[7]` sont les colonnes de la matrice vers l'espace de découpe (y = -1 en haut, z de 0 à 1).
+
+### Maillages
+| Type ou fonction | Rôle |
+|---|---|
+| `struct Vertex` | `position[3]`, `normal[3]`, `uv[2]`. |
+| `struct Instance` | Une copie : `at[3]`, `scale`, `turn[4]` (quaternion unitaire x, y, z, w). |
+| `Mesh create_mesh(vertices, count, instances = nullptr, instance_count = 0)` | Des triangles, trois sommets chacun ; sans copies, dessiné une fois. |
+| `void destroy_mesh(mesh)` | |
+| `bool has_instances()` | Si les copies peuvent avoir leur propre tampon (Vulkan). |
+| `Instances create_instances(capacity)` | Ce tampon ; 0 ailleurs. |
+| `void update_instances(instances, data, count)` | Remplace les `count` premières copies. |
+| `void destroy_instances(instances)` | |
+
+`struct MeshDraw`, un maillage de `draw_meshes` :
+| Champ | Rôle |
+|---|---|
+| `mesh`, `params` | Le maillage, et les 32 flottants que lit son shader. |
+| `instances`, `instance_count` | Copies dessinées à la place de celles du maillage. |
+| `places` | Ou copies placées par un shader de calcul : une liste de valeurs avec une `Instance` par copie. |
+
+### Calcul
+Vulkan ; ailleurs, ces fonctions ne font rien ou renvoient 0.
+| Fonction | Rôle |
+|---|---|
+| `bool has_compute()` | Si la carte sait calculer. |
+| `Storage create_storage(floats, data = nullptr)` | Valeurs gardées sur la carte ; `floats` est un multiple de 4 ; des zéros sans `data`. |
+| `void update_storage(storage, data, floats)` | Remplace les premières valeurs, avant le prochain `compute`. |
+| `void request_storage(storage)` | Demande les valeurs, à prendre une fois fini le prochain `compute` qui les utilise. |
+| `bool read_storage(storage, data)` | Les dernières valeurs arrivées ; faux s'il n'y en a pas de nouvelles. |
+| `void destroy_storage(storage)` | |
+| `ComputeShader create_compute_shader(source, &error)` | GLSL qui définit `void compute(uint i)` ; il lit et écrit `buffer0` à `buffer3`, des tableaux de `vec4`. |
+| `bool compute(shader, params, buffers, buffer_count, count)` | Le lance pour `i` de 0 à `count`, sans attendre ; les tampons sont tous différents. `param[0].y` vaut `count`. |
+| `void destroy_compute_shader(shader)` | |
 
 ## Couche scène
 En-têtes : `include/imgui_app_scene.h`, `include/imgui_app_buffer.h`, espace de noms `imgui_app::scene`. L'application dessine son propre contenu 2D et 3D derrière l'interface, identique quelle que soit l'API graphique : les objets sont créés d'avance, l'image les lie et dessine. Activer `Config::scene` ; le travail se fait dans `Application::scene(Context&)`, sur le thread de la boucle.
