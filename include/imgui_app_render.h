@@ -8,6 +8,7 @@
 #ifndef _IMGUI_APP_RENDER_H
 #define _IMGUI_APP_RENDER_H
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -126,6 +127,34 @@ namespace imgui_app::render
 	// `floating`: 16-bit floats instead of bytes, for the values a shader keeps from a picture to the next; such a target
 	// is written by shade() only and read by read_floats()
 	std::unique_ptr<Target> create_target(int width, int height, bool floating = false);
+
+	// ---- Compute ----
+
+	// Vulkan only: has_compute() tells, and the functions below do nothing or return 0 elsewhere.
+	bool has_compute();
+	// Values kept on the graphics card, which the compute shaders read and write
+	using Storage = std::uintptr_t;
+	// `floats` is a multiple of 4; without `data` the values are zeros
+	Storage create_storage(std::size_t floats, const float* data = nullptr);
+	void destroy_storage(Storage storage);
+	// Replaces the first `floats` values, before the next compute() which uses the storage
+	void update_storage(Storage storage, const float* data, std::size_t floats);
+	// Asks for the values once the next compute() which uses the storage is over
+	void request_storage(Storage storage);
+	// The last values asked which have arrived, without waiting: false when there are none newer than those of the previous call
+	bool read_storage(Storage storage, std::vector<float>& data);
+
+	// A shader without a picture. The source is GLSL (Vulkan dialect) which defines
+	//     void compute(uint i)         called for each i from 0 to the count given to compute()
+	// It reads and writes buffer0 to buffer3, arrays of vec4, and reads param[0] to param[7]; param[0].y is the count.
+	using ComputeShader = std::uintptr_t;
+	constexpr int compute_buffers = 4;
+	// Returns 0 and the log of the compiler in `error` on failure
+	ComputeShader create_compute_shader(const std::string& source, std::string* error = nullptr);
+	void destroy_compute_shader(ComputeShader shader);
+	// Runs after what was asked before, and returns at once. `params` holds shader_params floats; `buffers`, `buffer_count` storages at
+	// most compute_buffers, all different
+	bool compute(ComputeShader shader, const float* params, const Storage* buffers, int buffer_count, int count);
 
 	// ---- The window ----
 

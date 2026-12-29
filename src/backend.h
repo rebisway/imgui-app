@@ -66,6 +66,17 @@ namespace imgui_app
 		virtual render::Instances create_instances(int) { return 0; }
 		virtual void update_instances(render::Instances, const render::Instance*, int) {}
 		virtual void destroy_instances(render::Instances) {}
+		// Compute shaders: not every backend has them
+		virtual bool has_compute() const { return false; }
+		virtual render::Storage create_storage(std::size_t, const float*) { return 0; }
+		virtual void destroy_storage(render::Storage) {}
+		virtual void update_storage(render::Storage, const float*, std::size_t) {}
+		virtual void request_storage(render::Storage) {}
+		virtual bool read_storage(render::Storage, std::vector<float>&) { return false; }
+		// `source` is complete
+		virtual render::ComputeShader create_compute_shader(const std::string&, std::string*) { return 0; }
+		virtual void destroy_compute_shader(render::ComputeShader) {}
+		virtual bool compute(render::ComputeShader, const float*, const render::Storage*, int, int) { return false; }
 
 		// The scene layer; null when this graphics API cannot draw a scene (Config::scene then leaves it out of the choice)
 		virtual SceneDevice* scene_device() { return nullptr; }

@@ -71,13 +71,14 @@ namespace imgui_app
 			uint64_t serial = 0;						// number of the last submit of the frame, see completed()
 		};
 
-		// One picture drawn off screen: its commands, its textures, and the fence which tells when it is finished
+		// One picture drawn off screen, or one computation: its commands, its textures or buffers, and the fence which tells when it is finished
 		struct Pass
 		{
 			VkCommandBuffer command = VK_NULL_HANDLE;
 			VkFence fence = VK_NULL_HANDLE;
 			VkDescriptorPool pool = VK_NULL_HANDLE;
-			VkDescriptorSet set = VK_NULL_HANDLE;
+			VkDescriptorSet set = VK_NULL_HANDLE;		// of a picture
+			VkDescriptorSet storage_set = VK_NULL_HANDLE;	// of a computation
 			uint64_t serial = 0;						// number of its submit; 0: free, see completed()
 		};
 		constexpr size_t passes_in_flight = 32;			// past this number, the oldest one is waited for
@@ -242,7 +243,7 @@ namespace imgui_app
 					vkGetPhysicalDeviceQueueFamilyProperties(card, &q, families.data());
 					uint32_t family = UINT32_MAX;
 					for (uint32_t i = 0; i < q; i++)
-						if ((families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && glfwGetPhysicalDevicePresentationSupport(_instance, card, i))
+						if ((families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && (families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && glfwGetPhysicalDevicePresentationSupport(_instance, card, i))
 						{
 							family = i;
 							break;
@@ -296,6 +297,10 @@ namespace imgui_app
 				device.pQueueCreateInfos = &queue;
 				device.enabledExtensionCount = (uint32_t)device_extensions.size();
 				device.ppEnabledExtensionNames = device_extensions.data();
+				// a shader which reads or writes past the end of a buffer touches nothing else; every card can do it
+				VkPhysicalDeviceFeatures features{};
+				features.robustBufferAccess = VK_TRUE;
+				device.pEnabledFeatures = &features;
 				if (vkCreateDevice(_physical, &device, nullptr, &_device) != VK_SUCCESS)
 				{
 					note("Vulkan: cannot create the device");
@@ -329,7 +334,15 @@ namespace imgui_app
 				VkDescriptorSetLayoutCreateInfo set_layout{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
 				set_layout.bindingCount = render::shader_images;
 				set_layout.pBindings = bindings;
-				return vkCreateDescriptorSetLayout(_device, &set_layout, nullptr, &_set_layout) == VK_SUCCESS;
+				// and the buffers of the compute shaders
+				VkDescriptorSetLayoutBinding storages[render::compute_buffers]{};
+				for (int i = 0; i < render::compute_buffers; i++)
+					storages[i] = { (uint32_t)i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+				VkDescriptorSetLayoutCreateInfo storage_layout{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+				storage_layout.bindingCount = render::compute_buffers;
+				storage_layout.pBindings = storages;
+				return vkCreateDescriptorSetLayout(_device, &set_layout, nullptr, &_set_layout) == VK_SUCCESS
+					&& vkCreateDescriptorSetLayout(_device, &storage_layout, nullptr, &_storage_layout) == VK_SUCCESS;
 			}
 
 			void destroy_device()
@@ -348,7 +361,9 @@ namespace imgui_app
 				_passes.clear();
 				if (_set_layout)
 					vkDestroyDescriptorSetLayout(_device, _set_layout, nullptr);
-				_set_layout = VK_NULL_HANDLE;
+				if (_storage_layout)
+					vkDestroyDescriptorSetLayout(_device, _storage_layout, nullptr);
+				_set_layout = _storage_layout = VK_NULL_HANDLE;
 				if (_sampler)
 					vkDestroySampler(_device, _sampler, nullptr);
 				if (_once_pool)
@@ -398,7 +413,7 @@ namespace imgui_app
 				vkFreeCommandBuffers(_device, _once_pool, 1, &command);
 			}
 
-			// ---- Pictures drawn off screen ----
+			// ---- Pictures drawn off screen, computations ----
 
 			// They are submitted without waiting for their end: the queue keeps their order, the dependencies of the render passes make
 			// the shaders wait for the pictures they read.
@@ -410,11 +425,12 @@ namespace imgui_app
 				command.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
 				command.commandBufferCount = 1;
 				const VkFenceCreateInfo fence{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-				const VkDescriptorPoolSize size{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, render::shader_images };
+				const VkDescriptorPoolSize sizes[] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, render::shader_images },
+					{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, render::compute_buffers } };
 				VkDescriptorPoolCreateInfo pool{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-				pool.maxSets = 1;
-				pool.poolSizeCount = 1;
-				pool.pPoolSizes = &size;
+				pool.maxSets = 2;
+				pool.poolSizeCount = 2;
+				pool.pPoolSizes = sizes;
 				if (vkAllocateCommandBuffers(_device, &command, &p.command) != VK_SUCCESS || vkCreateFence(_device, &fence, nullptr, &p.fence) != VK_SUCCESS
 					|| vkCreateDescriptorPool(_device, &pool, nullptr, &p.pool) != VK_SUCCESS)
 					return false;
@@ -422,7 +438,10 @@ namespace imgui_app
 				set.descriptorPool = p.pool;
 				set.descriptorSetCount = 1;
 				set.pSetLayouts = &_set_layout;
-				return vkAllocateDescriptorSets(_device, &set, &p.set) == VK_SUCCESS;
+				if (vkAllocateDescriptorSets(_device, &set, &p.set) != VK_SUCCESS)
+					return false;
+				set.pSetLayouts = &_storage_layout;
+				return vkAllocateDescriptorSets(_device, &set, &p.storage_set) == VK_SUCCESS;
 			}
 
 			// At once: it must be finished
@@ -437,8 +456,8 @@ namespace imgui_app
 				p = Pass();
 			}
 
-			// Ready to record a picture which reads these textures; null on failure
-			Pass* begin_pass(const ImTextureID* images, int count)
+			// One which nothing uses; null on failure
+			Pass* free_slot()
 			{
 				completed();										// frees the passes which are over
 				auto free = std::find_if(_passes.begin(), _passes.end(), [](const Pass& p) { return p.serial == 0; });
@@ -458,12 +477,24 @@ namespace imgui_app
 					free = _passes.insert(_passes.end(), made);
 				}
 				free->serial = 0;
-				if (!bind_images(free->set, images, count))
-					return nullptr;
+				return &*free;
+			}
+
+			void begin_commands(Pass& p)
+			{
 				VkCommandBufferBeginInfo begin{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
 				begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-				vkBeginCommandBuffer(free->command, &begin);
-				return &*free;
+				vkBeginCommandBuffer(p.command, &begin);
+			}
+
+			// Ready to record a picture which reads these textures; null on failure
+			Pass* begin_pass(const ImTextureID* images, int count)
+			{
+				Pass* const p = free_slot();
+				if (!p || !bind_images(p->set, images, count))
+					return nullptr;
+				begin_commands(*p);
+				return p;
 			}
 
 			void end_pass(Pass& p)
@@ -726,7 +757,7 @@ namespace imgui_app
 			bool compile_cached(ShaderStage stage, const std::string& source, std::vector<std::uint32_t>& code, std::string& log)
 			{
 				std::uint64_t hash = 14695981039346656037ull;
-				for (const unsigned char c : spirv_version() + (stage == ShaderStage::Vertex ? "v" : "f") + source)
+				for (const unsigned char c : spirv_version() + (stage == ShaderStage::Vertex ? "v" : stage == ShaderStage::Fragment ? "f" : "c") + source)
 					hash = (hash ^ c) * 1099511628211ull;
 				char name[24];
 				std::snprintf(name, sizeof(name), "%016llx.spv", (unsigned long long)hash);
@@ -984,13 +1015,13 @@ namespace imgui_app
 			}
 
 			// A buffer of render::create_instances(): several copies, since the pictures in flight still read the last ones written
+			struct Copy
+			{
+				Buffer buffer;
+				uint64_t serial = 0;					// the last submit which uses it
+			};
 			struct VkInstances
 			{
-				struct Copy
-				{
-					Buffer buffer;
-					uint64_t serial = 0;				// the last picture which reads it
-				};
 				std::vector<Copy> copies;
 				size_t current = 0;						// the one written last
 			};
@@ -999,7 +1030,7 @@ namespace imgui_app
 
 			bool add_copy(VkInstances& i, VkDeviceSize size)
 			{
-				VkInstances::Copy copy;
+				Copy copy;
 				if (!make_buffer(copy.buffer, size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vk::Host::Write))
 					return false;
 				i.current = i.copies.size();
@@ -1026,7 +1057,7 @@ namespace imgui_app
 				if (!_instance_buffers.count(i))
 					return;
 				const uint64_t done = completed();
-				const auto free = std::find_if(i->copies.begin(), i->copies.end(), [done](const VkInstances::Copy& c) { return c.serial <= done; });
+				const auto free = std::find_if(i->copies.begin(), i->copies.end(), [done](const Copy& c) { return c.serial <= done; });
 				if (free != i->copies.end())
 					i->current = (size_t)(free - i->copies.begin());
 				else if (!add_copy(*i, i->copies[0].buffer.size))
@@ -1045,10 +1076,273 @@ namespace imgui_app
 					return;
 				}
 				_vma.defer(_submitted, [this, i]() {
-					for (VkInstances::Copy& copy : i->copies)
+					for (Copy& copy : i->copies)
 						free_buffer(copy.buffer);
 					delete i;
 				});
+			}
+
+			// ---- Compute ----
+
+			// A buffer of render::create_storage(), in video memory; what goes in and out passes through copies the CPU reaches
+			struct VkStorage
+			{
+				Buffer buffer;
+				std::vector<Copy> in, out;
+				size_t written = 0;						// the copy of `in` to send,
+				VkDeviceSize pending = 0;				// and its bytes; 0: nothing to send
+				bool cleared = false, wanted = false;	// it holds zeros or values; see render::request_storage()
+				uint64_t read = 0;						// the serial of the last values given
+			};
+
+			struct VkCompute
+			{
+				VkPipelineLayout layout = VK_NULL_HANDLE;
+				VkPipeline pipeline = VK_NULL_HANDLE;
+			};
+
+			bool has_compute() const override { return _device && spirv_available(); }
+
+			void free_storage(VkStorage& s)
+			{
+				free_buffer(s.buffer);
+				for (std::vector<Copy>* copies : { &s.in, &s.out })
+					for (Copy& copy : *copies)
+						free_buffer(copy.buffer);
+			}
+
+			render::Storage create_storage(std::size_t floats, const float* data) override
+			{
+				VkStorage* s = new VkStorage;
+				if (!_device || !make_buffer(s->buffer, floats * sizeof(float),
+					VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::Host::None))
+				{
+					delete s;
+					return 0;
+				}
+				_storages.insert(s);
+				if (data)
+					update_storage((render::Storage)s, data, floats);
+				return (render::Storage)s;
+			}
+
+			void destroy_storage(render::Storage storage) override
+			{
+				VkStorage* s = (VkStorage*)storage;
+				if (!_storages.erase(s))
+				{
+					delete s;						// its buffers went with the device
+					return;
+				}
+				_vma.defer(_submitted, [this, s]() {
+					free_storage(*s);
+					delete s;
+				});
+			}
+
+			void update_storage(render::Storage storage, const float* data, std::size_t floats) override
+			{
+				VkStorage* s = (VkStorage*)storage;
+				if (!_storages.count(s))
+					return;
+				const uint64_t done = completed();
+				auto free = std::find_if(s->in.begin(), s->in.end(), [done](const Copy& c) { return c.serial <= done; });
+				if (free == s->in.end())
+				{
+					Copy copy;
+					if (!make_buffer(copy.buffer, s->buffer.size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, vk::Host::Write))
+						return;
+					free = s->in.insert(s->in.end(), copy);
+				}
+				s->written = (size_t)(free - s->in.begin());
+				s->pending = std::min<VkDeviceSize>(floats * sizeof(float), s->buffer.size);
+				std::memcpy(free->buffer.map, data, (size_t)s->pending);
+				_vma.flush(free->buffer);
+			}
+
+			void request_storage(render::Storage storage) override
+			{
+				if (VkStorage* s = (VkStorage*)storage; _storages.count(s))
+					s->wanted = true;
+			}
+
+			// The newest values which have arrived; null when there are none
+			static Copy* newest(VkStorage& s, uint64_t done)
+			{
+				Copy* found = nullptr;
+				for (Copy& c : s.out)
+					if (c.serial && c.serial <= done && (!found || c.serial > found->serial))
+						found = &c;
+				return found;
+			}
+
+			bool read_storage(render::Storage storage, std::vector<float>& data) override
+			{
+				VkStorage* s = (VkStorage*)storage;
+				if (!_storages.count(s))
+					return false;
+				const Copy* const last = newest(*s, completed());
+				if (!last || last->serial <= s->read)
+					return false;
+				s->read = last->serial;
+				_vma.invalidate(last->buffer);
+				const float* const values = (const float*)last->buffer.map;
+				data.assign(values, values + last->buffer.size / sizeof(float));
+				return true;
+			}
+
+			render::ComputeShader create_compute_shader(const std::string& source, std::string* error) override
+			{
+				std::vector<std::uint32_t> code;
+				std::string log;
+				if (!_device || !compile_cached(ShaderStage::Compute, source, code, log))
+				{
+					if (error)
+						*error = log.empty() ? "compute shaders are not available" : log;
+					return 0;
+				}
+				VkCompute* c = new VkCompute;
+				const VkPushConstantRange range{ VK_SHADER_STAGE_COMPUTE_BIT, 0, render::shader_params * sizeof(float) };
+				VkPipelineLayoutCreateInfo layout{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+				layout.setLayoutCount = 1;
+				layout.pSetLayouts = &_storage_layout;
+				layout.pushConstantRangeCount = 1;
+				layout.pPushConstantRanges = &range;
+				vkCreatePipelineLayout(_device, &layout, nullptr, &c->layout);
+				VkShaderModuleCreateInfo module{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+				module.codeSize = code.size() * sizeof(std::uint32_t);
+				module.pCode = code.data();
+				VkComputePipelineCreateInfo info{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+				info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+				info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+				info.stage.pName = "main";
+				info.layout = c->layout;
+				VkResult result = vkCreateShaderModule(_device, &module, nullptr, &info.stage.module);
+				if (result == VK_SUCCESS)
+					result = vkCreateComputePipelines(_device, VK_NULL_HANDLE, 1, &info, nullptr, &c->pipeline);
+				vkDestroyShaderModule(_device, info.stage.module, nullptr);
+				if (result != VK_SUCCESS)
+				{
+					if (error)
+						*error = "the pipeline of the shader cannot be made";
+					destroy_compute_shader((render::ComputeShader)c);
+					return 0;
+				}
+				return (render::ComputeShader)c;
+			}
+
+			void destroy_compute_shader(render::ComputeShader shader) override
+			{
+				VkCompute* c = (VkCompute*)shader;
+				const VkDevice device = _device;
+				if (!c || !device)
+					return;
+				_vma.defer(_submitted, [device, c]() {
+					vkDestroyPipeline(device, c->pipeline, nullptr);
+					vkDestroyPipelineLayout(device, c->layout, nullptr);
+					delete c;
+				});
+			}
+
+			static void memory_barrier(VkCommandBuffer command, VkAccessFlags from, VkAccessFlags to, VkPipelineStageFlags src, VkPipelineStageFlags dst)
+			{
+				VkMemoryBarrier b{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+				b.srcAccessMask = from;
+				b.dstAccessMask = to;
+				vkCmdPipelineBarrier(command, src, dst, 0, 1, &b, 0, nullptr, 0, nullptr);
+			}
+
+			// A copy of `out` to write: never the newest values which have arrived, they may not be read yet
+			Copy* copy_out_of(VkStorage& s)
+			{
+				const uint64_t done = completed();
+				const Copy* const kept = newest(s, done);
+				for (Copy& c : s.out)
+					if (c.serial <= done && &c != kept)
+						return &c;
+				Copy copy;
+				if (!make_buffer(copy.buffer, s.buffer.size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::Host::Read))
+					return nullptr;
+				return &*s.out.insert(s.out.end(), copy);
+			}
+
+			bool compute(render::ComputeShader shader, const float* params, const render::Storage* buffers, int buffer_count, int groups) override
+			{
+				const VkCompute* const e = (const VkCompute*)shader;
+				if (!_unused)
+					_unused = create_storage(4, nullptr);
+				VkStorage* used[render::compute_buffers];
+				VkDescriptorBufferInfo infos[render::compute_buffers]{};
+				VkWriteDescriptorSet writes[render::compute_buffers]{};
+				for (int i = 0; i < render::compute_buffers; i++)
+				{
+					used[i] = (VkStorage*)(i < buffer_count ? buffers[i] : _unused);
+					if (!_storages.count(used[i]))
+						return false;
+					infos[i] = { used[i]->buffer.buffer, 0, VK_WHOLE_SIZE };
+				}
+				Pass* const p = free_slot();
+				if (!p)
+					return false;
+				for (int i = 0; i < render::compute_buffers; i++)
+				{
+					writes[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+					writes[i].dstSet = p->storage_set;
+					writes[i].dstBinding = (uint32_t)i;
+					writes[i].descriptorCount = 1;
+					writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+					writes[i].pBufferInfo = &infos[i];
+				}
+				vkUpdateDescriptorSets(_device, render::compute_buffers, writes, 0, nullptr);
+				begin_commands(*p);
+				const VkCommandBuffer c = p->command;
+				const uint64_t serial = _submitted + 1;					// the number of this submit, see end_pass()
+				constexpr VkPipelineStageFlags work = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, transfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
+				constexpr VkAccessFlags shader_access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+				constexpr VkAccessFlags written = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+				// after the computations before this one
+				memory_barrier(c, written, shader_access | VK_ACCESS_TRANSFER_WRITE_BIT, work | transfer, work | transfer);
+				bool sent = false;
+				for (VkStorage* s : used)
+				{
+					if (!s->cleared)
+						vkCmdFillBuffer(c, s->buffer.buffer, 0, VK_WHOLE_SIZE, 0), sent = true;
+					if (s->pending)
+					{
+						if (!s->cleared)
+							memory_barrier(c, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, transfer, transfer);
+						const VkBufferCopy region{ 0, 0, s->pending };
+						vkCmdCopyBuffer(c, s->in[s->written].buffer.buffer, s->buffer.buffer, 1, &region);
+						s->in[s->written].serial = serial;
+						s->pending = 0;
+						sent = true;
+					}
+					s->cleared = true;
+				}
+				if (sent)
+					memory_barrier(c, VK_ACCESS_TRANSFER_WRITE_BIT, shader_access, transfer, work);
+				vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, e->pipeline);
+				vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, e->layout, 0, 1, &p->storage_set, 0, nullptr);
+				vkCmdPushConstants(c, e->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, render::shader_params * sizeof(float), params);
+				vkCmdDispatch(c, (uint32_t)groups, 1, 1);
+				bool asked = false;
+				for (VkStorage* s : used)
+				{
+					Copy* const out = s->wanted ? copy_out_of(*s) : nullptr;
+					if (!out)
+						continue;
+					if (!asked)
+						memory_barrier(c, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, work, transfer);
+					const VkBufferCopy region{ 0, 0, s->buffer.size };
+					vkCmdCopyBuffer(c, s->buffer.buffer, out->buffer.buffer, 1, &region);
+					out->serial = serial;
+					s->wanted = false;
+					asked = true;
+				}
+				if (asked)
+					memory_barrier(c, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT, transfer, VK_PIPELINE_STAGE_HOST_BIT);
+				end_pass(*p);
+				return true;
 			}
 
 			// `load`: the picture is kept (a scene was drawn into it before) instead of cleared
@@ -1554,6 +1848,7 @@ namespace imgui_app
 			VkCommandPool _once_pool = VK_NULL_HANDLE;
 			VkSampler _sampler = VK_NULL_HANDLE;
 			VkDescriptorSetLayout _set_layout = VK_NULL_HANDLE;	// the textures of the shaders
+			VkDescriptorSetLayout _storage_layout = VK_NULL_HANDLE;	// the buffers of the compute shaders
 			std::vector<Pass> _passes;
 			vk::Memory _vma;
 			uint64_t _submitted = 0;							// submits of frames and pictures so far
@@ -1566,6 +1861,8 @@ namespace imgui_app
 			std::unordered_set<VkTarget*> _targets;
 			std::unordered_set<VkMesh*> _meshes;
 			std::unordered_set<VkInstances*> _instance_buffers;
+			std::unordered_set<VkStorage*> _storages;
+			render::Storage _unused = 0;				// bound where a compute shader is given no buffer
 			void release_resources();
 			std::unordered_map<ImTextureID, VkImageView> _target_views;	// the pictures of the targets, for the shaders
 			ImTextureID _black = 0;						// read by the shaders for a missing texture
@@ -1720,7 +2017,7 @@ namespace imgui_app
 						continue;
 					const VkDeviceSize starts[] = { 0, 0 };
 					VulkanBackend::VkInstances* const given = (VulkanBackend::VkInstances*)draws[i].instances;
-					VulkanBackend::VkInstances::Copy* const own = given ? &given->copies[given->current] : nullptr;
+					VulkanBackend::Copy* const own = given ? &given->copies[given->current] : nullptr;
 					const uint32_t copies = own ? (uint32_t)std::min<size_t>(std::max(draws[i].instance_count, 0), (size_t)own->buffer.size / sizeof(render::Instance)) : m->copies;
 					if (!copies)
 						continue;
@@ -1864,9 +2161,12 @@ namespace imgui_app
 			}
 			_meshes.clear();
 			for (VkInstances* instances : _instance_buffers)
-				for (VkInstances::Copy& copy : instances->copies)
+				for (Copy& copy : instances->copies)
 					free_buffer(copy.buffer);
 			_instance_buffers.clear();
+			for (VkStorage* storage : _storages)
+				free_storage(*storage);
+			_storages.clear();
 		}
 
 		std::unique_ptr<render::Target> VulkanBackend::create_target(int width, int height, bool floating)

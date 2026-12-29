@@ -92,6 +92,8 @@ Header: `include/imgui_app_render.h`, namespace `imgui_app::render`. The applica
 
 `Target`: `valid()`; `draw(ImDrawData*)` (cleared to black first; the data is laid out for the size of the target, scale 1); `read(rgba)` (RGBA, rows from the top); `texture()` with `uv0()`, `uv1()` to show it with `AddImage` upright. An `ImDrawData` built by hand needs no `OwnerViewport`. A texture id is 64 bits (an OpenGL name, a Vulkan descriptor): store it as `ImTextureID`, never as `unsigned`.
 
+Compute shaders (Vulkan only, `has_compute()` tells): `create_storage(floats, data)` keeps values on the graphics card, `create_compute_shader(source, &error)` takes GLSL which defines `void compute(uint i)` and reads or writes `buffer0` to `buffer3` (arrays of `vec4`), `compute(shader, params, storages, n, count)` runs it without waiting. `request_storage` asks for the values after the next computation, `read_storage` gives them once they have arrived.
+
 ## Scene layer
 Headers: `include/imgui_app_scene.h`, `include/imgui_app_buffer.h`, namespace `imgui_app::scene`. The application draws its own 2D and 3D content behind the interface, the same whatever the graphics API: objects are made up front, the frame binds them and draws. Set `Config::scene`; the work is done in `Application::scene(Context&)`, on the thread of the loop.
 

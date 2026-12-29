@@ -68,7 +68,7 @@ namespace imgui_app
 	bool compile_spirv(ShaderStage stage, const std::string& source, std::vector<std::uint32_t>& spirv, std::string& error)
 	{
 		initialize();
-		const EShLanguage language = stage == ShaderStage::Vertex ? EShLangVertex : EShLangFragment;
+		const EShLanguage language = stage == ShaderStage::Vertex ? EShLangVertex : stage == ShaderStage::Fragment ? EShLangFragment : EShLangCompute;
 		glslang::TShader shader(language);
 		const char* text = source.c_str();
 		shader.setStrings(&text, 1);

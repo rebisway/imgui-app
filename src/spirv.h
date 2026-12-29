@@ -12,7 +12,7 @@
 
 namespace imgui_app
 {
-	enum class ShaderStage { Vertex, Fragment };
+	enum class ShaderStage { Vertex, Fragment, Compute };
 
 	// True when the library was built with glslang (IMGUI_APP_GLSLANG)
 	bool spirv_available();

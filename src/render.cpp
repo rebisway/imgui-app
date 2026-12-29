@@ -3,6 +3,7 @@
 // imgui-app - the functions of imgui_app_render.h, forwarded to the backend of run().
 
 #include "backend.h"
+#include <algorithm>
 #include <cstring>
 
 namespace imgui_app
@@ -21,6 +22,8 @@ namespace imgui_app
 
 	namespace render
 	{
+		static constexpr int compute_group = 64;		// calls of compute() run together
+
 		const char* api_name() { return g_backend ? g_backend->name() : ""; }
 		std::string device_name() { return g_backend ? g_backend->device_name() : std::string(); }
 		std::vector<std::string> device_names() { return g_backend ? g_backend->cards : std::vector<std::string>(); }
@@ -127,6 +130,69 @@ namespace imgui_app
 		{
 			if (g_backend && instances)
 				g_backend->destroy_instances(instances);
+		}
+
+		bool has_compute() { return g_backend && g_backend->has_compute(); }
+
+		Storage create_storage(std::size_t floats, const float* data)
+		{
+			return g_backend && floats > 0 && floats % 4 == 0 ? g_backend->create_storage(floats, data) : 0;
+		}
+
+		void destroy_storage(Storage storage)
+		{
+			if (g_backend && storage)
+				g_backend->destroy_storage(storage);
+		}
+
+		void update_storage(Storage storage, const float* data, std::size_t floats)
+		{
+			if (g_backend && storage && floats > 0)
+				g_backend->update_storage(storage, data, floats);
+		}
+
+		void request_storage(Storage storage)
+		{
+			if (g_backend && storage)
+				g_backend->request_storage(storage);
+		}
+
+		bool read_storage(Storage storage, std::vector<float>& data) { return g_backend && storage && g_backend->read_storage(storage, data); }
+
+		ComputeShader create_compute_shader(const std::string& source, std::string* error)
+		{
+			if (!has_compute())
+			{
+				if (error)
+					*error = "compute shaders need Vulkan";
+				return 0;
+			}
+			std::string text = "#version 450\nlayout(local_size_x = " + std::to_string(compute_group) + ") in;\nlayout(push_constant) uniform Params { vec4 param[8]; };\n";
+			for (int i = 0; i < compute_buffers; i++)
+			{
+				const std::string n = std::to_string(i);
+				text += "layout(std430, set = 0, binding = " + n + ") buffer Buffer" + n + " { vec4 buffer" + n + "[]; };\n";
+			}
+			// the last group goes past the count
+			text += "#line 1\n" + source + "\nvoid main() { if (gl_GlobalInvocationID.x < uint(param[0].y)) compute(gl_GlobalInvocationID.x); }\n";
+			g_backend->shader_cache = g_shader_cache;
+			return g_backend->create_compute_shader(text, error);
+		}
+
+		void destroy_compute_shader(ComputeShader shader)
+		{
+			if (g_backend && shader)
+				g_backend->destroy_compute_shader(shader);
+		}
+
+		bool compute(ComputeShader shader, const float* params, const Storage* buffers, int buffer_count, int count)
+		{
+			if (!g_backend || !shader || count <= 0)
+				return false;
+			float all[shader_params];
+			std::copy(params, params + shader_params, all);
+			all[1] = (float)count;
+			return g_backend->compute(shader, all, buffers, std::min(buffer_count, compute_buffers), (count + compute_group - 1) / compute_group);
 		}
 
 		void set_shader_cache(const std::string& folder) { g_shader_cache = folder; }
