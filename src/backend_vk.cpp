@@ -71,6 +71,17 @@ namespace imgui_app
 			uint64_t serial = 0;						// number of the last submit of the frame, see completed()
 		};
 
+		// One picture drawn off screen: its commands, its textures, and the fence which tells when it is finished
+		struct Pass
+		{
+			VkCommandBuffer command = VK_NULL_HANDLE;
+			VkFence fence = VK_NULL_HANDLE;
+			VkDescriptorPool pool = VK_NULL_HANDLE;
+			VkDescriptorSet set = VK_NULL_HANDLE;
+			uint64_t serial = 0;						// number of its submit; 0: free, see completed()
+		};
+		constexpr size_t passes_in_flight = 32;			// past this number, the oldest one is waited for
+
 		// What one window owns
 		struct Surface
 		{
@@ -310,7 +321,15 @@ namespace imgui_app
 				sampler.maxLod = VK_LOD_CLAMP_NONE;
 				sampler.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
 				vkCreateSampler(_device, &sampler, nullptr, &_sampler);
-				return true;
+
+				// the textures of the shaders: the same layout for all of them
+				VkDescriptorSetLayoutBinding bindings[render::shader_images]{};
+				for (int i = 0; i < render::shader_images; i++)
+					bindings[i] = { (uint32_t)i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+				VkDescriptorSetLayoutCreateInfo set_layout{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+				set_layout.bindingCount = render::shader_images;
+				set_layout.pBindings = bindings;
+				return vkCreateDescriptorSetLayout(_device, &set_layout, nullptr, &_set_layout) == VK_SUCCESS;
 			}
 
 			void destroy_device()
@@ -324,6 +343,12 @@ namespace imgui_app
 				if (_recorder)
 					_recorder->shutdown();					// its buffers and textures are in the allocator
 				_vma.destroy();
+				for (Pass& p : _passes)
+					free_pass(p);
+				_passes.clear();
+				if (_set_layout)
+					vkDestroyDescriptorSetLayout(_device, _set_layout, nullptr);
+				_set_layout = VK_NULL_HANDLE;
 				if (_sampler)
 					vkDestroySampler(_device, _sampler, nullptr);
 				if (_once_pool)
@@ -371,6 +396,87 @@ namespace imgui_app
 				vkQueueSubmit(_queue, 1, &submit, VK_NULL_HANDLE);
 				vkQueueWaitIdle(_queue);
 				vkFreeCommandBuffers(_device, _once_pool, 1, &command);
+			}
+
+			// ---- Pictures drawn off screen ----
+
+			// They are submitted without waiting for their end: the queue keeps their order, the dependencies of the render passes make
+			// the shaders wait for the pictures they read.
+
+			bool make_pass_slot(Pass& p)
+			{
+				VkCommandBufferAllocateInfo command{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+				command.commandPool = _once_pool;
+				command.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+				command.commandBufferCount = 1;
+				const VkFenceCreateInfo fence{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+				const VkDescriptorPoolSize size{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, render::shader_images };
+				VkDescriptorPoolCreateInfo pool{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+				pool.maxSets = 1;
+				pool.poolSizeCount = 1;
+				pool.pPoolSizes = &size;
+				if (vkAllocateCommandBuffers(_device, &command, &p.command) != VK_SUCCESS || vkCreateFence(_device, &fence, nullptr, &p.fence) != VK_SUCCESS
+					|| vkCreateDescriptorPool(_device, &pool, nullptr, &p.pool) != VK_SUCCESS)
+					return false;
+				VkDescriptorSetAllocateInfo set{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+				set.descriptorPool = p.pool;
+				set.descriptorSetCount = 1;
+				set.pSetLayouts = &_set_layout;
+				return vkAllocateDescriptorSets(_device, &set, &p.set) == VK_SUCCESS;
+			}
+
+			// At once: it must be finished
+			void free_pass(Pass& p)
+			{
+				if (p.pool)
+					vkDestroyDescriptorPool(_device, p.pool, nullptr);
+				if (p.fence)
+					vkDestroyFence(_device, p.fence, nullptr);
+				if (p.command)
+					vkFreeCommandBuffers(_device, _once_pool, 1, &p.command);
+				p = Pass();
+			}
+
+			// Ready to record a picture which reads these textures; null on failure
+			Pass* begin_pass(const ImTextureID* images, int count)
+			{
+				completed();										// frees the passes which are over
+				auto free = std::find_if(_passes.begin(), _passes.end(), [](const Pass& p) { return p.serial == 0; });
+				if (free == _passes.end() && _passes.size() >= passes_in_flight)
+				{
+					free = std::min_element(_passes.begin(), _passes.end(), [](const Pass& a, const Pass& b) { return a.serial < b.serial; });
+					vkWaitForFences(_device, 1, &free->fence, VK_TRUE, UINT64_MAX);
+				}
+				else if (free == _passes.end())
+				{
+					Pass made;
+					if (!make_pass_slot(made))
+					{
+						free_pass(made);
+						return nullptr;
+					}
+					free = _passes.insert(_passes.end(), made);
+				}
+				free->serial = 0;
+				if (!bind_images(free->set, images, count))
+					return nullptr;
+				VkCommandBufferBeginInfo begin{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+				begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+				vkBeginCommandBuffer(free->command, &begin);
+				return &*free;
+			}
+
+			void end_pass(Pass& p)
+			{
+				vkEndCommandBuffer(p.command);
+				VkSubmitInfo submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+				submit.commandBufferCount = 1;
+				submit.pCommandBuffers = &p.command;
+				vkResetFences(_device, 1, &p.fence);
+				const VkResult result = vkQueueSubmit(_queue, 1, &submit, p.fence);
+				check_result(result);
+				if (result == VK_SUCCESS)							// otherwise its fence would never be signalled
+					p.serial = ++_submitted;
 			}
 
 			void barrier(VkCommandBuffer command, VkImage image, VkImageLayout from, VkImageLayout to, uint32_t first_level, uint32_t levels,
@@ -449,7 +555,7 @@ namespace imgui_app
 				});
 			}
 
-			// The submits whose frames are over: what was released before the last of them may be freed
+			// The submits which are over, frames and pictures off screen: what was released before the last of them may be freed
 			uint64_t completed()
 			{
 				uint64_t done = _submitted;
@@ -457,6 +563,14 @@ namespace imgui_app
 					for (const Frame& f : surface->frames)
 						if (f.serial && vkGetFenceStatus(_device, f.fence) == VK_NOT_READY)
 							done = std::min(done, f.serial - 1);
+				for (Pass& p : _passes)
+					if (p.serial)
+					{
+						if (vkGetFenceStatus(_device, p.fence) == VK_NOT_READY)
+							done = std::min(done, p.serial - 1);
+						else
+							p.serial = 0;
+					}
 				return done;
 			}
 
@@ -475,7 +589,7 @@ namespace imgui_app
 				}
 				VkCommandBuffer c = begin_once();
 				barrier(c, im.image, VK_IMAGE_LAYOUT_UNDEFINED, pixels ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-					0, im.levels, 0, pixels ? VK_ACCESS_TRANSFER_WRITE_BIT : VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+					0, im.levels, 0, pixels ? VK_ACCESS_TRANSFER_WRITE_BIT : VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
 					pixels ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 				if (pixels)
 				{
@@ -569,14 +683,10 @@ namespace imgui_app
 			{
 				VkPipelineLayout layout = VK_NULL_HANDLE;
 				VkPipeline pipeline[2]{};				// for the targets of bytes, and of floats
-				// its textures: one set, written again before each draw (the draws wait for their end)
-				VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
-				VkDescriptorPool pool = VK_NULL_HANDLE;
-				VkDescriptorSet set = VK_NULL_HANDLE;
 			};
 
-			// Points the set of the effect at these textures; the missing ones at a black pixel
-			void bind_images(const Effect& e, const ImTextureID* images, int count)
+			// Points the set at these textures; the missing ones at a black pixel
+			bool bind_images(VkDescriptorSet set, const ImTextureID* images, int count)
 			{
 				if (!_black)
 				{
@@ -599,16 +709,17 @@ namespace imgui_app
 						if (const auto black = _images.find(_black); black != _images.end())
 							view = black->second.view;
 					if (!view)
-						return;
+						return false;
 					infos[i] = { _sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 					writes[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-					writes[i].dstSet = e.set;
+					writes[i].dstSet = set;
 					writes[i].dstBinding = (uint32_t)i;
 					writes[i].descriptorCount = 1;
 					writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 					writes[i].pImageInfo = &infos[i];
 				}
 				vkUpdateDescriptorSets(_device, render::shader_images, writes, 0, nullptr);
+				return true;
 			}
 
 			// compile_spirv() through the cache: the file name is the fingerprint (FNV-1a) of the compiler and the source
@@ -676,26 +787,8 @@ namespace imgui_app
 				VkPipelineLayoutCreateInfo layout{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
 				layout.pushConstantRangeCount = 1;
 				layout.pPushConstantRanges = &range;
-				VkDescriptorSetLayoutBinding bindings[render::shader_images]{};
-				for (int i = 0; i < render::shader_images; i++)
-					bindings[i] = { (uint32_t)i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
-				VkDescriptorSetLayoutCreateInfo set_layout{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-				set_layout.bindingCount = render::shader_images;
-				set_layout.pBindings = bindings;
-				vkCreateDescriptorSetLayout(_device, &set_layout, nullptr, &e->set_layout);
-				const VkDescriptorPoolSize size{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, render::shader_images };
-				VkDescriptorPoolCreateInfo pool{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-				pool.maxSets = 1;
-				pool.poolSizeCount = 1;
-				pool.pPoolSizes = &size;
-				vkCreateDescriptorPool(_device, &pool, nullptr, &e->pool);
-				VkDescriptorSetAllocateInfo alloc{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
-				alloc.descriptorPool = e->pool;
-				alloc.descriptorSetCount = 1;
-				alloc.pSetLayouts = &e->set_layout;
-				vkAllocateDescriptorSets(_device, &alloc, &e->set);
 				layout.setLayoutCount = 1;
-				layout.pSetLayouts = &e->set_layout;
+				layout.pSetLayouts = &_set_layout;
 				vkCreatePipelineLayout(_device, &layout, nullptr, &e->layout);
 				VkPipelineVertexInputStateCreateInfo input{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
 				VkPipelineInputAssemblyStateCreateInfo assembly{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
@@ -773,15 +866,36 @@ namespace imgui_app
 					for (VkPipeline pipeline : e->pipeline)
 						vkDestroyPipeline(device, pipeline, nullptr);
 					vkDestroyPipelineLayout(device, e->layout, nullptr);
-					vkDestroyDescriptorPool(device, e->pool, nullptr);
-					vkDestroyDescriptorSetLayout(device, e->set_layout, nullptr);
 					delete e;
 				});
 			}
 
 			// ---- Render passes and swapchains ----
 
-			// `load`: the picture is kept (a scene was drawn into it before) instead of cleared
+			// The picture is written once nothing reads or writes the one before...
+			static VkSubpassDependency picture_before()
+			{
+				VkSubpassDependency d{};
+				d.srcSubpass = VK_SUBPASS_EXTERNAL;
+				d.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+				d.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+				d.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+				d.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+				return d;
+			}
+
+			// ... and the shaders and copies which follow read it finished
+			static VkSubpassDependency picture_after()
+			{
+				VkSubpassDependency d{};
+				d.dstSubpass = VK_SUBPASS_EXTERNAL;
+				d.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+				d.dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+				d.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+				d.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+				return d;
+			}
+
 			// The pass of the meshes: a picture and its depths, both cleared
 			VkRenderPass make_mesh_pass(VkFormat format)
 			{
@@ -807,17 +921,19 @@ namespace imgui_app
 				subpass.colorAttachmentCount = 1;
 				subpass.pColorAttachments = &color;
 				subpass.pDepthStencilAttachment = &depth;
-				VkSubpassDependency dependency{};
-				dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
-				dependency.srcStageMask = dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-				dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+				const VkPipelineStageFlags tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+				VkSubpassDependency dependencies[2] = { picture_before(), picture_after() };
+				dependencies[0].srcStageMask |= tests;				// the depths of the picture before
+				dependencies[0].dstStageMask |= tests;
+				dependencies[0].srcAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+				dependencies[0].dstAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 				VkRenderPassCreateInfo info{ VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
 				info.attachmentCount = 2;
 				info.pAttachments = attachments;
 				info.subpassCount = 1;
 				info.pSubpasses = &subpass;
-				info.dependencyCount = 1;
-				info.pDependencies = &dependency;
+				info.dependencyCount = 2;
+				info.pDependencies = dependencies;
 				VkRenderPass pass = VK_NULL_HANDLE;
 				vkCreateRenderPass(_device, &info, nullptr, &pass);
 				return pass;
@@ -867,15 +983,34 @@ namespace imgui_app
 				});
 			}
 
-			// A buffer of render::create_instances()
-			struct VkInstances { Buffer buffer; };
+			// A buffer of render::create_instances(): several copies, since the pictures in flight still read the last ones written
+			struct VkInstances
+			{
+				struct Copy
+				{
+					Buffer buffer;
+					uint64_t serial = 0;				// the last picture which reads it
+				};
+				std::vector<Copy> copies;
+				size_t current = 0;						// the one written last
+			};
 
 			bool has_instances() const override { return true; }
+
+			bool add_copy(VkInstances& i, VkDeviceSize size)
+			{
+				VkInstances::Copy copy;
+				if (!make_buffer(copy.buffer, size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vk::Host::Write))
+					return false;
+				i.current = i.copies.size();
+				i.copies.push_back(copy);
+				return true;
+			}
 
 			render::Instances create_instances(int capacity) override
 			{
 				VkInstances* i = new VkInstances;
-				if (!_device || !make_buffer(i->buffer, capacity * sizeof(render::Instance), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vk::Host::Write))
+				if (!_device || !add_copy(*i, capacity * sizeof(render::Instance)))
 				{
 					delete i;
 					return 0;
@@ -884,14 +1019,21 @@ namespace imgui_app
 				return (render::Instances)i;
 			}
 
-			// Written in place: only draw_meshes() reads them, and it returns once its picture is finished
+			// Written in a copy that no picture in flight reads
 			void update_instances(render::Instances instances, const render::Instance* data, int count) override
 			{
 				VkInstances* i = (VkInstances*)instances;
 				if (!_instance_buffers.count(i))
 					return;
-				std::memcpy(i->buffer.map, data, std::min<size_t>(count * sizeof(render::Instance), (size_t)i->buffer.size));
-				_vma.flush(i->buffer);
+				const uint64_t done = completed();
+				const auto free = std::find_if(i->copies.begin(), i->copies.end(), [done](const VkInstances::Copy& c) { return c.serial <= done; });
+				if (free != i->copies.end())
+					i->current = (size_t)(free - i->copies.begin());
+				else if (!add_copy(*i, i->copies[0].buffer.size))
+					wait_idle();									// no memory for one more
+				const Buffer& buffer = i->copies[i->current].buffer;
+				std::memcpy(buffer.map, data, std::min<size_t>(count * sizeof(render::Instance), (size_t)buffer.size));
+				_vma.flush(buffer);
 			}
 
 			void destroy_instances(render::Instances instances) override
@@ -903,11 +1045,13 @@ namespace imgui_app
 					return;
 				}
 				_vma.defer(_submitted, [this, i]() {
-					free_buffer(i->buffer);
+					for (VkInstances::Copy& copy : i->copies)
+						free_buffer(copy.buffer);
 					delete i;
 				});
 			}
 
+			// `load`: the picture is kept (a scene was drawn into it before) instead of cleared
 			VkRenderPass make_pass(VkFormat format, VkImageLayout final_layout, bool load = false)
 			{
 				VkAttachmentDescription color{};
@@ -925,23 +1069,14 @@ namespace imgui_app
 				subpass.colorAttachmentCount = 1;
 				subpass.pColorAttachments = &reference;
 				// the same dependency for every pass: the pipelines of ImGui are then valid in all of them
-				VkSubpassDependency dependency{};
-				dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
-				dependency.dstSubpass = 0;
-				dependency.srcStageMask = dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-				dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-				if (load)
-				{
-					dependency.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;		// what the scene wrote
-					dependency.dstAccessMask |= VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
-				}
+				const VkSubpassDependency dependencies[] = { picture_before(), picture_after() };
 				VkRenderPassCreateInfo info{ VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
 				info.attachmentCount = 1;
 				info.pAttachments = &color;
 				info.subpassCount = 1;
 				info.pSubpasses = &subpass;
-				info.dependencyCount = 1;
-				info.pDependencies = &dependency;
+				info.dependencyCount = 2;
+				info.pDependencies = dependencies;
 				VkRenderPass pass = VK_NULL_HANDLE;
 				vkCreateRenderPass(_device, &info, nullptr, &pass);
 				return pass;
@@ -1418,8 +1553,10 @@ namespace imgui_app
 			uint32_t _family = 0, _api_version = VK_API_VERSION_1_0;
 			VkCommandPool _once_pool = VK_NULL_HANDLE;
 			VkSampler _sampler = VK_NULL_HANDLE;
+			VkDescriptorSetLayout _set_layout = VK_NULL_HANDLE;	// the textures of the shaders
+			std::vector<Pass> _passes;
 			vk::Memory _vma;
-			uint64_t _submitted = 0;							// submits of frames so far
+			uint64_t _submitted = 0;							// submits of frames and pictures so far
 			VkFormat _format = VK_FORMAT_UNDEFINED;
 			VkColorSpaceKHR _color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
 			std::string _device_name;
@@ -1526,9 +1663,10 @@ namespace imgui_app
 				const VulkanBackend::Effect* e = (const VulkanBackend::Effect*)shader;
 				if (!_valid || !e)
 					return;
-				_b.wait_idle();										// a frame in flight may still read the picture
-				_b.bind_images(*e, images, count);
-				VkCommandBuffer c = _b.begin_once();
+				Pass* const slot = _b.begin_pass(images, count);
+				if (!slot)
+					return;
+				const VkCommandBuffer c = slot->command;
 				VkClearValue value{};
 				VkRenderPassBeginInfo pass{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
 				pass.renderPass = _pass;
@@ -1542,11 +1680,11 @@ namespace imgui_app
 				vkCmdSetViewport(c, 0, 1, &viewport);
 				vkCmdSetScissor(c, 0, 1, &scissor);
 				vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, e->pipeline[_floating ? 1 : 0]);
-				vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, e->layout, 0, 1, &e->set, 0, nullptr);
+				vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, e->layout, 0, 1, &slot->set, 0, nullptr);
 				vkCmdPushConstants(c, e->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, render::shader_params * sizeof(float), params);
 				vkCmdDraw(c, 3, 1, 0, 0);
 				vkCmdEndRenderPass(c);
-				_b.end_once(c);
+				_b.end_pass(*slot);
 			}
 
 			void draw_meshes(render::Shader shader, const render::MeshDraw* draws, int draw_count, const float* clear_to,
@@ -1555,9 +1693,10 @@ namespace imgui_app
 				const VulkanBackend::Effect* e = (const VulkanBackend::Effect*)shader;
 				if (!_valid || _floating || !e || !make_depth())
 					return;
-				_b.wait_idle();										// a frame in flight may still read the picture
-				_b.bind_images(*e, images, count);
-				VkCommandBuffer c = _b.begin_once();
+				Pass* const slot = _b.begin_pass(images, count);
+				if (!slot)
+					return;
+				const VkCommandBuffer c = slot->command;
 				VkClearValue values[2]{};
 				std::copy(clear_to, clear_to + 4, values[0].color.float32);
 				values[1].depthStencil = { 1.0f, 0 };
@@ -1573,24 +1712,27 @@ namespace imgui_app
 				vkCmdSetViewport(c, 0, 1, &viewport);
 				vkCmdSetScissor(c, 0, 1, &scissor);
 				vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, e->pipeline[0]);
-				vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, e->layout, 0, 1, &e->set, 0, nullptr);
+				vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, e->layout, 0, 1, &slot->set, 0, nullptr);
 				for (int i = 0; i < draw_count; i++)
 				{
 					const VulkanBackend::VkMesh* m = (const VulkanBackend::VkMesh*)draws[i].mesh;
 					if (!m)
 						continue;
 					const VkDeviceSize starts[] = { 0, 0 };
-					const VulkanBackend::VkInstances* own = (const VulkanBackend::VkInstances*)draws[i].instances;
+					VulkanBackend::VkInstances* const given = (VulkanBackend::VkInstances*)draws[i].instances;
+					VulkanBackend::VkInstances::Copy* const own = given ? &given->copies[given->current] : nullptr;
 					const uint32_t copies = own ? (uint32_t)std::min<size_t>(std::max(draws[i].instance_count, 0), (size_t)own->buffer.size / sizeof(render::Instance)) : m->copies;
 					if (!copies)
 						continue;
+					if (own)
+						own->serial = _b._submitted + 1;				// the number of this picture, see end_pass()
 					const VkBuffer buffers[] = { m->buffer.buffer, own ? own->buffer.buffer : m->instances.buffer };
 					vkCmdBindVertexBuffers(c, 0, 2, buffers, starts);
 					vkCmdPushConstants(c, e->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, render::shader_params * sizeof(float), draws[i].params);
 					vkCmdDraw(c, m->count, copies, 0, 0);
 				}
 				vkCmdEndRenderPass(c);
-				_b.end_once(c);
+				_b.end_pass(*slot);
 			}
 
 			void draw(ImDrawData* data) override
@@ -1722,7 +1864,8 @@ namespace imgui_app
 			}
 			_meshes.clear();
 			for (VkInstances* instances : _instance_buffers)
-				free_buffer(instances->buffer);
+				for (VkInstances::Copy& copy : instances->copies)
+					free_buffer(copy.buffer);
 			_instance_buffers.clear();
 		}
 
