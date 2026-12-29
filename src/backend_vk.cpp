@@ -308,6 +308,9 @@ namespace imgui_app
 				}
 				volkLoadDevice(_device);
 				vkGetDeviceQueue(_device, _family, 0, &_queue);
+				VkFormatProperties depths{};
+				vkGetPhysicalDeviceFormatProperties(_physical, VK_FORMAT_D32_SFLOAT, &depths);
+				depth_format = depths.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_D16_UNORM;
 				if (!_vma.create(_instance, _physical, _device, _api_version))
 				{
 					note("Vulkan: cannot start the memory allocator");
@@ -528,7 +531,7 @@ namespace imgui_app
 
 			static VkFormat vk_format(render::Format f) { return f == render::Format::BGRA ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM; }
 
-			static constexpr VkFormat depth_format = VK_FORMAT_D16_UNORM;	// every card has it
+			VkFormat depth_format = VK_FORMAT_D16_UNORM;	// every card has it; 32 bits where they are available, see create_device()
 
 			bool make_image(Image& im, int width, int height, VkFormat format, uint32_t levels, VkImageUsageFlags usage, bool opaque)
 			{
@@ -2155,7 +2158,7 @@ namespace imgui_app
 			{
 				if (_mesh_frame)
 					return true;
-				if (!_depth.image && !_b.make_image(_depth, _width, _height, VulkanBackend::depth_format, 1, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, false))
+				if (!_depth.image && !_b.make_image(_depth, _width, _height, _b.depth_format, 1, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, false))
 					return false;
 				_mesh_pass = _b.make_mesh_pass(_b._format);
 				const VkImageView views[] = { _image.view, _depth.view };
