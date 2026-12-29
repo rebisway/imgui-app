@@ -311,6 +311,14 @@ namespace imgui_app
 				VkFormatProperties depths{};
 				vkGetPhysicalDeviceFormatProperties(_physical, VK_FORMAT_D32_SFLOAT, &depths);
 				depth_format = depths.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_D16_UNORM;
+				_mesh_samples = ~0u;
+				for (const auto& [format, usage] : { std::pair{ VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT },
+					std::pair{ VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT }, std::pair{ depth_format, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT } })
+				{
+					VkImageFormatProperties image{};
+					const bool known = vkGetPhysicalDeviceImageFormatProperties(_physical, format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, 0, &image) == VK_SUCCESS;
+					_mesh_samples &= known ? image.sampleCounts : VK_SAMPLE_COUNT_1_BIT;
+				}
 				if (!_vma.create(_instance, _physical, _device, _api_version))
 				{
 					note("Vulkan: cannot start the memory allocator");
@@ -532,8 +540,18 @@ namespace imgui_app
 			static VkFormat vk_format(render::Format f) { return f == render::Format::BGRA ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM; }
 
 			VkFormat depth_format = VK_FORMAT_D16_UNORM;	// every card has it; 32 bits where they are available, see create_device()
+			VkSampleCountFlags _mesh_samples = VK_SAMPLE_COUNT_1_BIT;	// the counts which the pictures of the meshes can have
 
-			bool make_image(Image& im, int width, int height, VkFormat format, uint32_t levels, VkImageUsageFlags usage, bool opaque)
+			int max_samples() const override
+			{
+				int most = 1;
+				for (int n = 2; n <= 8; n *= 2)
+					if (_mesh_samples & n)
+						most = n;
+				return most;
+			}
+
+			bool make_image(Image& im, int width, int height, VkFormat format, uint32_t levels, VkImageUsageFlags usage, bool opaque, int samples = 1)
 			{
 				im.format = format;
 				im.width = width;
@@ -545,7 +563,7 @@ namespace imgui_app
 				info.extent = { (uint32_t)width, (uint32_t)height, 1 };
 				info.mipLevels = levels;
 				info.arrayLayers = 1;
-				info.samples = VK_SAMPLE_COUNT_1_BIT;
+				info.samples = (VkSampleCountFlagBits)samples;
 				info.tiling = VK_IMAGE_TILING_OPTIMAL;
 				info.usage = usage;
 				info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -716,7 +734,9 @@ namespace imgui_app
 			struct Effect
 			{
 				VkPipelineLayout layout = VK_NULL_HANDLE;
-				VkPipeline pipeline[2]{};				// for the targets of bytes, and of floats
+				// of a picture: for the targets of bytes, and of floats; of a mesh: for 1, 2, 4 and 8 samples, the last ones made when they are used
+				VkPipeline pipeline[4]{};
+				VkShaderModule modules[2]{};			// kept for the pipelines to come of a mesh
 			};
 
 			// Points the set at these textures; the missing ones at a black pixel
@@ -803,20 +823,14 @@ namespace imgui_app
 						*error = log.empty() ? "shaders are not available" : log;
 					return 0;
 				}
-				VkShaderModule modules[2]{};
-				VkPipelineShaderStageCreateInfo stages[2]{};
+				Effect* e = new Effect;
 				for (int i = 0; i < 2; i++)
 				{
 					VkShaderModuleCreateInfo module{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
 					module.codeSize = code[i].size() * sizeof(std::uint32_t);
 					module.pCode = code[i].data();
-					vkCreateShaderModule(_device, &module, nullptr, &modules[i]);
-					stages[i] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
-					stages[i].stage = i == 0 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
-					stages[i].module = modules[i];
-					stages[i].pName = "main";
+					vkCreateShaderModule(_device, &module, nullptr, &e->modules[i]);
 				}
-				Effect* e = new Effect;
 				const VkPushConstantRange range{ VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, render::shader_params * sizeof(float) };
 				VkPipelineLayoutCreateInfo layout{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
 				layout.pushConstantRangeCount = 1;
@@ -824,6 +838,46 @@ namespace imgui_app
 				layout.setLayoutCount = 1;
 				layout.pSetLayouts = &_set_layout;
 				vkCreatePipelineLayout(_device, &layout, nullptr, &e->layout);
+				// one pipeline per format: the passes of all the targets of a format are compatible with this one
+				bool made = true;
+				for (int i = 0; i < (mesh ? 1 : 2) && made; i++)
+				{
+					const VkRenderPass pass = mesh ? make_mesh_pass(_format) : make_pass(i ? float_format : _format, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+					made = make_pipeline(*e, e->pipeline[i], pass, mesh);
+					vkDestroyRenderPass(_device, pass, nullptr);
+				}
+				if (!mesh)
+					for (VkShaderModule& m : e->modules)
+						vkDestroyShaderModule(_device, m, nullptr), m = VK_NULL_HANDLE;
+				if (!made)
+				{
+					if (error)
+						*error = "the pipeline of the shader cannot be made";
+					destroy_shader((render::Shader)e);
+					return 0;
+				}
+				return (render::Shader)e;
+			}
+
+			// The pipeline of a mesh shader for this pass; null when it cannot be made
+			VkPipeline mesh_pipeline(Effect& e, VkRenderPass pass, int samples)
+			{
+				VkPipeline& pipeline = e.pipeline[samples >= 8 ? 3 : samples / 2];
+				if (!pipeline)
+					make_pipeline(e, pipeline, pass, true, samples);
+				return pipeline;
+			}
+
+			bool make_pipeline(const Effect& e, VkPipeline& pipeline, VkRenderPass pass, bool mesh, int samples = 1)
+			{
+				VkPipelineShaderStageCreateInfo stages[2]{};
+				for (int i = 0; i < 2; i++)
+				{
+					stages[i] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
+					stages[i].stage = i == 0 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
+					stages[i].module = e.modules[i];
+					stages[i].pName = "main";
+				}
 				VkPipelineVertexInputStateCreateInfo input{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
 				VkPipelineInputAssemblyStateCreateInfo assembly{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
 				assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -831,8 +885,8 @@ namespace imgui_app
 				viewport.viewportCount = viewport.scissorCount = 1;
 				VkPipelineRasterizationStateCreateInfo raster{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
 				raster.lineWidth = 1.0f;
-				VkPipelineMultisampleStateCreateInfo samples{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
-				samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+				VkPipelineMultisampleStateCreateInfo multisample{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+				multisample.rasterizationSamples = (VkSampleCountFlagBits)samples;
 				VkPipelineColorBlendAttachmentState attachment{};
 				attachment.colorWriteMask = 0xF;
 				VkPipelineColorBlendStateCreateInfo blend{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
@@ -849,10 +903,11 @@ namespace imgui_app
 				info.pInputAssemblyState = &assembly;
 				info.pViewportState = &viewport;
 				info.pRasterizationState = &raster;
-				info.pMultisampleState = &samples;
+				info.pMultisampleState = &multisample;
 				info.pColorBlendState = &blend;
 				info.pDynamicState = &dynamic;
-				info.layout = e->layout;
+				info.layout = e.layout;
+				info.renderPass = pass;
 				// meshes read their vertices and hide what is behind
 				const VkVertexInputBindingDescription strides[] = {
 					{ 0, sizeof(render::Vertex), VK_VERTEX_INPUT_RATE_VERTEX }, { 1, sizeof(render::Instance), VK_VERTEX_INPUT_RATE_INSTANCE } };
@@ -870,24 +925,7 @@ namespace imgui_app
 					input.pVertexAttributeDescriptions = attributes;
 					info.pDepthStencilState = &depth;
 				}
-				// one pipeline per format: the passes of all the targets of a format are compatible with this one
-				VkResult result = VK_SUCCESS;
-				for (int i = 0; i < (mesh ? 1 : 2) && result == VK_SUCCESS; i++)
-				{
-					info.renderPass = mesh ? make_mesh_pass(_format) : make_pass(i ? float_format : _format, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-					result = vkCreateGraphicsPipelines(_device, VK_NULL_HANDLE, 1, &info, nullptr, &e->pipeline[i]);
-					vkDestroyRenderPass(_device, info.renderPass, nullptr);
-				}
-				for (VkShaderModule m : modules)
-					vkDestroyShaderModule(_device, m, nullptr);
-				if (result != VK_SUCCESS)
-				{
-					if (error)
-						*error = "the pipeline of the shader cannot be made";
-					destroy_shader((render::Shader)e);
-					return 0;
-				}
-				return (render::Shader)e;
+				return vkCreateGraphicsPipelines(_device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline) == VK_SUCCESS;
 			}
 
 			void destroy_shader(render::Shader shader) override
@@ -899,6 +937,8 @@ namespace imgui_app
 				_vma.defer(_submitted, [device, e]() {
 					for (VkPipeline pipeline : e->pipeline)
 						vkDestroyPipeline(device, pipeline, nullptr);
+					for (VkShaderModule m : e->modules)
+						vkDestroyShaderModule(device, m, nullptr);
 					vkDestroyPipelineLayout(device, e->layout, nullptr);
 					delete e;
 				});
@@ -930,13 +970,15 @@ namespace imgui_app
 				return d;
 			}
 
-			// The pass of the meshes: a picture and its depths, both cleared
-			VkRenderPass make_mesh_pass(VkFormat format)
+			// The pass of the meshes: a picture and its depths, both cleared. With several samples per pixel, their average goes
+			// into a third attachment, the picture which is read afterwards
+			VkRenderPass make_mesh_pass(VkFormat format, int samples = 1)
 			{
-				VkAttachmentDescription attachments[2]{};
+				const bool smooth = samples > 1;
+				VkAttachmentDescription attachments[3]{};
 				for (VkAttachmentDescription& a : attachments)
 				{
-					a.samples = VK_SAMPLE_COUNT_1_BIT;
+					a.samples = (VkSampleCountFlagBits)samples;
 					a.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
 					a.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
 					a.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
@@ -948,6 +990,15 @@ namespace imgui_app
 				attachments[1].format = depth_format;
 				attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
 				attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+				if (smooth)
+				{
+					attachments[2] = attachments[0];
+					attachments[2].samples = VK_SAMPLE_COUNT_1_BIT;
+					attachments[2].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+					attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+					attachments[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+				}
+				const VkAttachmentReference resolve{ 2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
 				VkAttachmentReference color{ 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
 				VkAttachmentReference depth{ 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
 				VkSubpassDescription subpass{};
@@ -955,6 +1006,7 @@ namespace imgui_app
 				subpass.colorAttachmentCount = 1;
 				subpass.pColorAttachments = &color;
 				subpass.pDepthStencilAttachment = &depth;
+				subpass.pResolveAttachments = smooth ? &resolve : nullptr;
 				const VkPipelineStageFlags tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
 				VkSubpassDependency dependencies[2] = { picture_before(), picture_after() };
 				dependencies[0].srcStageMask |= tests;				// the depths of the picture before
@@ -962,7 +1014,7 @@ namespace imgui_app
 				dependencies[0].srcAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 				dependencies[0].dstAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 				VkRenderPassCreateInfo info{ VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
-				info.attachmentCount = 2;
+				info.attachmentCount = smooth ? 3 : 2;
 				info.pAttachments = attachments;
 				info.subpassCount = 1;
 				info.pSubpasses = &subpass;
@@ -1946,16 +1998,9 @@ namespace imgui_app
 				_b._target_views.erase((ImTextureID)_image.set);
 				const VkFramebuffer frame = _frame;
 				const VkRenderPass pass = _pass;
-				Image image = _image, depth = _depth;
-				const VkFramebuffer mesh_frame = _mesh_frame;
-				const VkRenderPass mesh_pass = _mesh_pass;
-				_b._vma.defer(_b._submitted, [b, frame, pass, image, depth, mesh_frame, mesh_pass]() mutable {
-					if (mesh_frame)
-						vkDestroyFramebuffer(b->_device, mesh_frame, nullptr);
-					if (mesh_pass)
-						vkDestroyRenderPass(b->_device, mesh_pass, nullptr);
-					if (depth.image)
-						b->free_image(depth, false);
+				Image image = _image;
+				release_mesh_frame();
+				_b._vma.defer(_b._submitted, [b, frame, pass, image]() mutable {
 					if (frame)
 						vkDestroyFramebuffer(b->_device, frame, nullptr);
 					if (pass)
@@ -1971,18 +2016,13 @@ namespace imgui_app
 			void release()
 			{
 				_b._target_views.erase((ImTextureID)_image.set);
-				if (_mesh_frame)
-					vkDestroyFramebuffer(_b._device, _mesh_frame, nullptr);
-				if (_mesh_pass)
-					vkDestroyRenderPass(_b._device, _mesh_pass, nullptr);
-				if (_depth.image)
-					_b.free_image(_depth, false);
+				_mesh.free(_b);
 				if (_frame)
 					vkDestroyFramebuffer(_b._device, _frame, nullptr);
 				if (_pass)
 					vkDestroyRenderPass(_b._device, _pass, nullptr);
 				_b.free_image(_image, false);			// the renderer of ImGui is gone, and its descriptors with it
-				_mesh_frame = _frame = VK_NULL_HANDLE, _mesh_pass = _pass = VK_NULL_HANDLE;
+				_frame = VK_NULL_HANDLE, _pass = VK_NULL_HANDLE;
 				_valid = _held = false;
 			}
 
@@ -2016,10 +2056,19 @@ namespace imgui_app
 			}
 
 			void draw_meshes(render::Shader shader, const render::MeshDraw* draws, int draw_count, const float* clear_to,
-				const ImTextureID* images, int count) override
+				const ImTextureID* images, int count, int samples) override
 			{
-				const VulkanBackend::Effect* e = (const VulkanBackend::Effect*)shader;
-				if (!_valid || _floating || !e || !make_depth())
+				VulkanBackend::Effect* e = (VulkanBackend::Effect*)shader;
+				if (!_valid || _floating || !e)
+					return;
+				// the nearest count, at most the one asked, which the card has
+				int wanted = 8;
+				while (wanted > 1 && (wanted > samples || !(_b._mesh_samples & wanted)))
+					wanted /= 2;
+				if (!make_mesh_frame(wanted) && (wanted == 1 || !make_mesh_frame(wanted = 1)))
+					return;
+				const VkPipeline pipeline = _b.mesh_pipeline(*e, _mesh.pass, wanted);
+				if (!pipeline)
 					return;
 				Pass* const slot = _b.begin_pass(images, count);
 				if (!slot)
@@ -2030,8 +2079,8 @@ namespace imgui_app
 				std::copy(clear_to, clear_to + 4, values[0].color.float32);
 				values[1].depthStencil = { 1.0f, 0 };
 				VkRenderPassBeginInfo pass{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
-				pass.renderPass = _mesh_pass;
-				pass.framebuffer = _mesh_frame;
+				pass.renderPass = _mesh.pass;
+				pass.framebuffer = _mesh.frame;
 				pass.renderArea.extent = { (uint32_t)_width, (uint32_t)_height };
 				pass.clearValueCount = 2;
 				pass.pClearValues = values;
@@ -2040,7 +2089,7 @@ namespace imgui_app
 				const VkRect2D scissor{ { 0, 0 }, { (uint32_t)_width, (uint32_t)_height } };
 				vkCmdSetViewport(c, 0, 1, &viewport);
 				vkCmdSetScissor(c, 0, 1, &scissor);
-				vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, e->pipeline[0]);
+				vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 				vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, e->layout, 0, 1, &slot->set, 0, nullptr);
 				for (int i = 0; i < draw_count; i++)
 				{
@@ -2153,29 +2202,71 @@ namespace imgui_app
 				return true;
 			}
 
-			// The depths and the framebuffer of the meshes, made at the first one
-			bool make_depth()
+			// What the meshes are drawn into, apart from the picture itself
+			struct MeshFrame
 			{
-				if (_mesh_frame)
+				Image depth, color;							// `color`: the samples, before their average; none with a single one
+				VkRenderPass pass = VK_NULL_HANDLE;
+				VkFramebuffer frame = VK_NULL_HANDLE;
+				int samples = 0;
+
+				void free(VulkanBackend& b)
+				{
+					if (frame)
+						vkDestroyFramebuffer(b._device, frame, nullptr);
+					if (pass)
+						vkDestroyRenderPass(b._device, pass, nullptr);
+					for (Image* image : { &depth, &color })
+						if (image->image)
+							b.free_image(*image, false);
+					*this = MeshFrame();
+				}
+			};
+
+			// Once the pictures in flight are over
+			void release_mesh_frame()
+			{
+				VulkanBackend* b = &_b;
+				if (_mesh.samples)
+					_b._vma.defer(_b._submitted, [b, old = _mesh]() mutable { old.free(*b); });
+				_mesh = MeshFrame();
+			}
+
+			// Made at the first mesh, and again when the number of samples changes
+			bool make_mesh_frame(int samples)
+			{
+				if (_mesh.samples == samples)
 					return true;
-				if (!_depth.image && !_b.make_image(_depth, _width, _height, _b.depth_format, 1, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, false))
+				release_mesh_frame();
+				MeshFrame made;
+				made.samples = samples;
+				made.pass = _b.make_mesh_pass(_b._format, samples);
+				bool ok = made.pass && _b.make_image(made.depth, _width, _height, _b.depth_format, 1, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, false, samples);
+				if (samples > 1)
+					ok = ok && _b.make_image(made.color, _width, _height, _b._format, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, false, samples);
+				if (ok)
+				{
+					const VkImageView views[] = { samples > 1 ? made.color.view : _image.view, made.depth.view, _image.view };
+					VkFramebufferCreateInfo fb{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+					fb.renderPass = made.pass;
+					fb.attachmentCount = samples > 1 ? 3 : 2;
+					fb.pAttachments = views;
+					fb.width = (uint32_t)_width;
+					fb.height = (uint32_t)_height;
+					fb.layers = 1;
+					ok = vkCreateFramebuffer(_b._device, &fb, nullptr, &made.frame) == VK_SUCCESS;
+				}
+				if (!ok)
+				{
+					made.free(_b);
 					return false;
-				_mesh_pass = _b.make_mesh_pass(_b._format);
-				const VkImageView views[] = { _image.view, _depth.view };
-				VkFramebufferCreateInfo fb{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
-				fb.renderPass = _mesh_pass;
-				fb.attachmentCount = 2;
-				fb.pAttachments = views;
-				fb.width = (uint32_t)_width;
-				fb.height = (uint32_t)_height;
-				fb.layers = 1;
-				return vkCreateFramebuffer(_b._device, &fb, nullptr, &_mesh_frame) == VK_SUCCESS;
+				}
+				_mesh = made;
+				return true;
 			}
 
 			VulkanBackend& _b;
-			Image _depth;
-			VkRenderPass _mesh_pass = VK_NULL_HANDLE;
-			VkFramebuffer _mesh_frame = VK_NULL_HANDLE;
+			MeshFrame _mesh;
 			int _width, _height;
 			bool _floating;
 			Image _image;

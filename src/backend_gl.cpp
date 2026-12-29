@@ -40,7 +40,7 @@ namespace imgui_app
 		constexpr unsigned TEXTURE_BINDING_2D = 0x8069;
 		constexpr unsigned TEXTURE0 = 0x84C0, RGBA16F = 0x881A;
 		constexpr unsigned ARRAY_BUFFER = 0x8892, STATIC_DRAW = 0x88E4, RENDERBUFFER = 0x8D41, DEPTH_ATTACHMENT = 0x8D00;
-		constexpr unsigned DEPTH_COMPONENT16 = 0x81A5, ARRAY_BUFFER_BINDING = 0x8894;
+		constexpr unsigned DEPTH_COMPONENT16 = 0x81A5, DEPTH_COMPONENT24 = 0x81A6, MAX_SAMPLES = 0x8D57, READ_FRAMEBUFFER = 0x8CA8, DRAW_FRAMEBUFFER = 0x8CA9, ARRAY_BUFFER_BINDING = 0x8894;
 
 		// A mesh of render::create_mesh()
 		struct GLMesh
@@ -91,9 +91,11 @@ namespace imgui_app
 			void (APIENTRY* RenderbufferStorage)(unsigned, unsigned, int, int) = nullptr;
 			void (APIENTRY* FramebufferRenderbuffer)(unsigned, unsigned, unsigned, unsigned) = nullptr;
 			void (APIENTRY* DeleteRenderbuffers)(int, const unsigned*) = nullptr;
+			void (APIENTRY* RenderbufferStorageMultisample)(unsigned, int, unsigned, int, int) = nullptr;
+			void (APIENTRY* BlitFramebuffer)(int, int, int, int, int, int, int, int, unsigned, unsigned) = nullptr;
 			void (APIENTRY* VertexAttribDivisor)(unsigned, unsigned) = nullptr;
 			void (APIENTRY* DrawArraysInstanced)(unsigned, int, int, int) = nullptr;
-			bool shaders = false;
+			bool shaders = false, multisample = false;
 
 			void load()
 			{
@@ -115,6 +117,7 @@ namespace imgui_app
 					& get(RenderbufferStorage, "glRenderbufferStorage") & get(FramebufferRenderbuffer, "glFramebufferRenderbuffer")
 					& get(DeleteRenderbuffers, "glDeleteRenderbuffers")
 					& get(VertexAttribDivisor, "glVertexAttribDivisor") & get(DrawArraysInstanced, "glDrawArraysInstanced");
+				multisample = get(RenderbufferStorageMultisample, "glRenderbufferStorageMultisample") & get(BlitFramebuffer, "glBlitFramebuffer");
 				framebuffers = get(GenFramebuffers, "glGenFramebuffers") & get(DeleteFramebuffers, "glDeleteFramebuffers")
 					& get(BindFramebuffer, "glBindFramebuffer") & get(FramebufferTexture2D, "glFramebufferTexture2D")
 					& get(CheckFramebufferStatus, "glCheckFramebufferStatus");
@@ -126,6 +129,16 @@ namespace imgui_app
 
 		unsigned format_of(render::Format f) { return f == render::Format::BGRA ? GL_BGRA : GL_RGBA; }
 		GLuint id_of(ImTextureID t) { return (GLuint)(uintptr_t)t; }
+
+		// The most samples per pixel of the pictures of the meshes
+		int most_samples()
+		{
+			ext.load();
+			GLint most = 1;
+			if (ext.multisample)
+				glGetIntegerv(MAX_SAMPLES, &most);
+			return most >= 8 ? 8 : most >= 4 ? 4 : most >= 2 ? 2 : 1;
+		}
 
 		// Rows of a picture read from the bottom, turned to start from the top
 		void flip(std::vector<uint8_t>& rgba, int width, int height)
@@ -170,6 +183,7 @@ namespace imgui_app
 			}
 			~GLTarget() override
 			{
+				free_samples();
 				if (_depth)
 					ext.DeleteRenderbuffers(1, &_depth);
 				if (_frame)
@@ -203,7 +217,7 @@ namespace imgui_app
 			}
 
 			void draw_meshes(render::Shader shader, const render::MeshDraw* draws, int draw_count, const float* clear,
-				const ImTextureID* images, int count) override
+				const ImTextureID* images, int count, int samples) override
 			{
 				if (!_valid || !shader)
 					return;
@@ -211,8 +225,9 @@ namespace imgui_app
 				glGetIntegerv(FRAMEBUFFER_BINDING, &frame);
 				glGetIntegerv(CURRENT_PROGRAM, &program);
 				glGetIntegerv(VERTEX_ARRAY_BINDING, &array);
-				ext.BindFramebuffer(FRAMEBUFFER, _frame);
-				if (!_depth)							// made at the first mesh
+				const bool smooth = make_samples(samples);
+				ext.BindFramebuffer(FRAMEBUFFER, smooth ? _sample_frame : _frame);
+				if (!smooth && !_depth)							// made at the first mesh
 				{
 					ext.GenRenderbuffers(1, &_depth);
 					ext.BindRenderbuffer(RENDERBUFFER, _depth);
@@ -245,6 +260,12 @@ namespace imgui_app
 				}
 				restore_images(bound);
 				glDisable(GL_DEPTH_TEST);
+				if (smooth)
+				{
+					ext.BindFramebuffer(READ_FRAMEBUFFER, _sample_frame);
+					ext.BindFramebuffer(DRAW_FRAMEBUFFER, _frame);
+					ext.BlitFramebuffer(0, 0, _width, _height, 0, 0, _width, _height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+				}
 				ext.BindVertexArray((unsigned)array);
 				ext.UseProgram((unsigned)program);
 				ext.BindFramebuffer(FRAMEBUFFER, (unsigned)frame);
@@ -334,7 +355,47 @@ namespace imgui_app
 			ImVec2 uv1() const override { return ImVec2(1.0f, _shaded ? 1.0f : 0.0f); }
 
 		private:
+			void free_samples()
+			{
+				if (_sample_frame)
+					ext.DeleteFramebuffers(1, &_sample_frame);
+				if (_sample_buffers[0])
+					ext.DeleteRenderbuffers(2, _sample_buffers);
+				_sample_frame = _sample_buffers[0] = _sample_buffers[1] = 0;
+			}
+
+			// The framebuffer of several samples per pixel, averaged into the picture afterwards; false to draw into the picture at once.
+			// Made again when the number asked changes
+			bool make_samples(int asked)
+			{
+				if (asked == _asked)
+					return _sample_frame != 0;
+				free_samples();
+				_asked = asked;
+				const int most = most_samples();
+				int samples = 8;
+				while (samples > 1 && (samples > asked || samples > most))
+					samples /= 2;
+				if (samples < 2 || _floating)
+					return false;
+				ext.GenFramebuffers(1, &_sample_frame);
+				ext.GenRenderbuffers(2, _sample_buffers);
+				ext.BindFramebuffer(FRAMEBUFFER, _sample_frame);
+				for (int i = 0; i < 2; i++)
+				{
+					ext.BindRenderbuffer(RENDERBUFFER, _sample_buffers[i]);
+					ext.RenderbufferStorageMultisample(RENDERBUFFER, samples, i ? DEPTH_COMPONENT24 : GL_RGBA8, _width, _height);
+					ext.FramebufferRenderbuffer(FRAMEBUFFER, i ? DEPTH_ATTACHMENT : COLOR_ATTACHMENT0, RENDERBUFFER, _sample_buffers[i]);
+				}
+				ext.BindRenderbuffer(RENDERBUFFER, 0);
+				if (ext.CheckFramebufferStatus(FRAMEBUFFER) != FRAMEBUFFER_COMPLETE)
+					free_samples();
+				return _sample_frame != 0;
+			}
+
 			int _width, _height;
+			unsigned _sample_frame = 0, _sample_buffers[2]{};		// colours, then depths
+			int _asked = 1;
 			GLuint _texture = 0, _frame = 0;
 			bool _valid = false;
 			bool _shaded = false, _floating = false;
@@ -549,6 +610,8 @@ namespace imgui_app
 				return program;
 			}
 			void destroy_shader(render::Shader shader) override { ext.DeleteProgram((unsigned)shader); }
+
+			int max_samples() const override { return most_samples(); }
 
 			render::Mesh create_mesh(const render::Vertex* vertices, int count, const render::Instance* instances, int instance_count) override
 			{

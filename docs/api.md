@@ -100,8 +100,8 @@ Header: `include/imgui_app_render.h`, namespace `imgui_app::render`. The applica
 | `bool valid()` | False when the target could not be created. |
 | `void draw(ImDrawData*)` | Draws ImGui data, on black. The data is laid out for the size of the target, scale 1; built by hand, it needs no `OwnerViewport`. |
 | `void shade(shader, params, images = nullptr, count = 0)` | Draws a shader over the whole target. |
-| `void draw_mesh(shader, mesh, params, clear, images = nullptr, count = 0)` | Draws a mesh over the colour `clear` (RGBA), hidden parts removed. |
-| `void draw_meshes(shader, draws, draw_count, clear, images = nullptr, count = 0)` | Several meshes with one depth buffer; the shader and the images are common to all. |
+| `void draw_mesh(shader, mesh, params, clear, images = nullptr, count = 0, samples = 1)` | Draws a mesh over the colour `clear` (RGBA), hidden parts removed. `samples` per pixel (1, 2, 4 or 8) smooth the edges. |
+| `void draw_meshes(shader, draws, draw_count, clear, images = nullptr, count = 0, samples = 1)` | Several meshes with one depth buffer; the shader and the images are common to all. `samples` as for `draw_mesh`. |
 | `bool read(rgba)` | The pixels, RGBA, rows from the top. |
 | `bool read_floats(rgba)` | The values of a floating target. |
 | `texture()`, `uv0()`, `uv1()` | To show it upright with `Image` or `AddImage`, or to give it to another shader. |
@@ -125,6 +125,7 @@ A shader reads `param[0]` to `param[7]` (`shader_params` = 32 floats) and `image
 | `struct Instance` | A copy: `at[3]`, `scale`, `turn[4]` (unit quaternion x, y, z, w). |
 | `Mesh create_mesh(vertices, count, instances = nullptr, instance_count = 0)` | Triangles, three vertices each; without instances, drawn once. |
 | `void destroy_mesh(mesh)` | |
+| `int max_samples()` | The most samples per pixel of `draw_mesh` and `draw_meshes`: 1, 2, 4 or 8; more are brought down to it. |
 | `bool has_instances()` | Whether copies can have a buffer of their own (Vulkan). |
 | `Instances create_instances(capacity)` | This buffer; 0 elsewhere. |
 | `void update_instances(instances, data, count)` | Replaces the first `count` copies. |

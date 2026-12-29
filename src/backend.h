@@ -62,6 +62,7 @@ namespace imgui_app
 		virtual render::Mesh create_mesh(const render::Vertex* vertices, int count, const render::Instance* instances, int instance_count) = 0;
 		virtual void destroy_mesh(render::Mesh mesh) = 0;
 		// Buffers of instances: not every backend has them
+		virtual int max_samples() const { return 1; }
 		virtual bool has_instances() const { return false; }
 		virtual render::Instances create_instances(int) { return 0; }
 		virtual void update_instances(render::Instances, const render::Instance*, int) {}

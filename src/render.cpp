@@ -116,6 +116,8 @@ namespace imgui_app
 				g_backend->destroy_mesh(mesh);
 		}
 
+		int max_samples() { return g_backend ? g_backend->max_samples() : 1; }
+
 		bool has_instances() { return g_backend && g_backend->has_instances(); }
 
 		Instances create_instances(int capacity) { return g_backend && capacity > 0 ? g_backend->create_instances(capacity) : 0; }

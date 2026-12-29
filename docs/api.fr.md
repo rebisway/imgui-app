@@ -100,8 +100,8 @@ En-tête : `include/imgui_app_render.h`, espace de noms `imgui_app::render`. L'a
 | `bool valid()` | Faux si la cible n'a pas pu être créée. |
 | `void draw(ImDrawData*)` | Dessine des données ImGui, sur fond noir. Elles sont disposées pour la taille de la cible, échelle 1 ; construites à la main, elles n'ont pas besoin d'`OwnerViewport`. |
 | `void shade(shader, params, images = nullptr, count = 0)` | Dessine un shader sur toute la cible. |
-| `void draw_mesh(shader, mesh, params, clear, images = nullptr, count = 0)` | Dessine un maillage sur la couleur `clear` (RGBA), parties cachées retirées. |
-| `void draw_meshes(shader, draws, draw_count, clear, images = nullptr, count = 0)` | Plusieurs maillages avec une seule profondeur ; le shader et les images sont communs à tous. |
+| `void draw_mesh(shader, mesh, params, clear, images = nullptr, count = 0, samples = 1)` | Dessine un maillage sur la couleur `clear` (RGBA), parties cachées retirées. `samples` par pixel (1, 2, 4 ou 8) lissent les bords. |
+| `void draw_meshes(shader, draws, draw_count, clear, images = nullptr, count = 0, samples = 1)` | Plusieurs maillages avec une seule profondeur ; le shader et les images sont communs à tous. `samples` comme pour `draw_mesh`. |
 | `bool read(rgba)` | Les pixels, RGBA, lignes du haut vers le bas. |
 | `bool read_floats(rgba)` | Les valeurs d'une cible flottante. |
 | `texture()`, `uv0()`, `uv1()` | Pour l'afficher à l'endroit avec `Image` ou `AddImage`, ou la donner à un autre shader. |
@@ -125,6 +125,7 @@ Un shader lit `param[0]` à `param[7]` (`shader_params` = 32 flottants) et `imag
 | `struct Instance` | Une copie : `at[3]`, `scale`, `turn[4]` (quaternion unitaire x, y, z, w). |
 | `Mesh create_mesh(vertices, count, instances = nullptr, instance_count = 0)` | Des triangles, trois sommets chacun ; sans copies, dessiné une fois. |
 | `void destroy_mesh(mesh)` | |
+| `int max_samples()` | Le plus d'échantillons par pixel de `draw_mesh` et `draw_meshes` : 1, 2, 4 ou 8 ; au-delà, on s'y ramène. |
 | `bool has_instances()` | Si les copies peuvent avoir leur propre tampon (Vulkan). |
 | `Instances create_instances(capacity)` | Ce tampon ; 0 ailleurs. |
 | `void update_instances(instances, data, count)` | Remplace les `count` premières copies. |

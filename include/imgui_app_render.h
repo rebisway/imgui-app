@@ -81,6 +81,9 @@ namespace imgui_app::render
 	// the picture and z goes from 0 (near) to 1. Destroyed by destroy_shader().
 	Shader create_mesh_shader(const std::string& source, std::string* error = nullptr);
 
+	// The most samples per pixel draw_mesh() and draw_meshes() can take: 1, 2, 4 or 8
+	int max_samples();
+
 	// Values kept on the graphics card, which the compute shaders read and write: see create_storage()
 	using Storage = std::uintptr_t;
 
@@ -108,19 +111,20 @@ namespace imgui_app::render
 		// Draws the shader over the whole target; `params` holds shader_params floats, `images` the textures of create_texture()
 		// read as image0 and following. The texture() of another target drawn by shade() can be one of them.
 		virtual void shade(Shader shader, const float* params, const ImTextureID* images = nullptr, int count = 0) = 0;
-		// Draws the mesh, hidden parts removed, over the colour `clear`; `shader` comes from create_mesh_shader()
+		// Draws the mesh, hidden parts removed, over the colour `clear`; `shader` comes from create_mesh_shader(). With `samples` per
+		// pixel (1, 2, 4 or 8, at most what the card has) the edges of the triangles are smooth
 		void draw_mesh(Shader shader, Mesh mesh, const float* params, const float* clear,
-			const ImTextureID* images = nullptr, int count = 0)
+			const ImTextureID* images = nullptr, int count = 0, int samples = 1)
 		{
 			MeshDraw one{ mesh, {} };
 			for (int i = 0; i < shader_params; i++)
 				one.params[i] = params[i];
-			draw_meshes(shader, &one, 1, clear, images, count);
+			draw_meshes(shader, &one, 1, clear, images, count, samples);
 		}
 		// Draws several meshes with one depth buffer: what is nearer hides the rest, whatever the order. The shader and the
 		// textures are common to all of them
 		virtual void draw_meshes(Shader shader, const MeshDraw* draws, int draw_count, const float* clear,
-			const ImTextureID* images = nullptr, int count = 0) = 0;
+			const ImTextureID* images = nullptr, int count = 0, int samples = 1) = 0;
 		// The values of a floating target as RGBA, rows from the top; false for the other targets
 		virtual bool read_floats(std::vector<float>& rgba) = 0;
 		// The picture as RGBA, rows from the top
