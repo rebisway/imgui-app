@@ -1115,7 +1115,8 @@ namespace imgui_app
 			{
 				VkStorage* s = new VkStorage;
 				if (!_device || !make_buffer(s->buffer, floats * sizeof(float),
-					VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::Host::None))
+					VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+						| VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::Host::None))
 				{
 					delete s;
 					return 0;
@@ -1266,6 +1267,48 @@ namespace imgui_app
 				return &*s.out.insert(s.out.end(), copy);
 			}
 
+			static constexpr VkAccessFlags storage_written = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+
+			// Writes the zeros or the values which wait; false when there are none
+			bool send(VkCommandBuffer c, VkStorage& s, uint64_t serial)
+			{
+				constexpr VkPipelineStageFlags transfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
+				if (s.cleared && !s.pending)
+					return false;
+				if (!s.cleared)
+					vkCmdFillBuffer(c, s.buffer.buffer, 0, VK_WHOLE_SIZE, 0);
+				if (s.pending)
+				{
+					if (!s.cleared)
+						memory_barrier(c, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, transfer, transfer);
+					const VkBufferCopy region{ 0, 0, s.pending };
+					vkCmdCopyBuffer(c, s.in[s.written].buffer.buffer, s.buffer.buffer, 1, &region);
+					s.in[s.written].serial = serial;
+					s.pending = 0;
+				}
+				s.cleared = true;
+				return true;
+			}
+
+			// Before a picture whose copies are placed by storages: they are written, then read as vertices
+			void read_as_places(VkCommandBuffer c, const render::MeshDraw* draws, int draw_count, uint64_t serial)
+			{
+				constexpr VkPipelineStageFlags writers = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+				bool any = false;
+				for (int i = 0; i < draw_count; i++)
+				{
+					VkStorage* const s = (VkStorage*)draws[i].places;
+					if (!s || !_storages.count(s))
+						continue;
+					any = true;
+					if (!s->cleared || s->pending)
+						memory_barrier(c, storage_written, VK_ACCESS_TRANSFER_WRITE_BIT, writers | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+					send(c, *s, serial);
+				}
+				if (any)
+					memory_barrier(c, storage_written, VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT, writers, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT);
+			}
+
 			bool compute(render::ComputeShader shader, const float* params, const render::Storage* buffers, int buffer_count, int groups) override
 			{
 				const VkCompute* const e = (const VkCompute*)shader;
@@ -1299,26 +1342,11 @@ namespace imgui_app
 				const uint64_t serial = _submitted + 1;					// the number of this submit, see end_pass()
 				constexpr VkPipelineStageFlags work = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, transfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
 				constexpr VkAccessFlags shader_access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-				constexpr VkAccessFlags written = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-				// after the computations before this one
-				memory_barrier(c, written, shader_access | VK_ACCESS_TRANSFER_WRITE_BIT, work | transfer, work | transfer);
+				// after the computations before this one, and the pictures which read their results
+				memory_barrier(c, storage_written, shader_access | VK_ACCESS_TRANSFER_WRITE_BIT, work | transfer | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, work | transfer);
 				bool sent = false;
 				for (VkStorage* s : used)
-				{
-					if (!s->cleared)
-						vkCmdFillBuffer(c, s->buffer.buffer, 0, VK_WHOLE_SIZE, 0), sent = true;
-					if (s->pending)
-					{
-						if (!s->cleared)
-							memory_barrier(c, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, transfer, transfer);
-						const VkBufferCopy region{ 0, 0, s->pending };
-						vkCmdCopyBuffer(c, s->in[s->written].buffer.buffer, s->buffer.buffer, 1, &region);
-						s->in[s->written].serial = serial;
-						s->pending = 0;
-						sent = true;
-					}
-					s->cleared = true;
-				}
+					sent |= send(c, *s, serial);
 				if (sent)
 					memory_barrier(c, VK_ACCESS_TRANSFER_WRITE_BIT, shader_access, transfer, work);
 				vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, e->pipeline);
@@ -1994,6 +2022,7 @@ namespace imgui_app
 				if (!slot)
 					return;
 				const VkCommandBuffer c = slot->command;
+				_b.read_as_places(c, draws, draw_count, _b._submitted + 1);
 				VkClearValue values[2]{};
 				std::copy(clear_to, clear_to + 4, values[0].color.float32);
 				values[1].depthStencil = { 1.0f, 0 };
@@ -2018,12 +2047,16 @@ namespace imgui_app
 					const VkDeviceSize starts[] = { 0, 0 };
 					VulkanBackend::VkInstances* const given = (VulkanBackend::VkInstances*)draws[i].instances;
 					VulkanBackend::Copy* const own = given ? &given->copies[given->current] : nullptr;
-					const uint32_t copies = own ? (uint32_t)std::min<size_t>(std::max(draws[i].instance_count, 0), (size_t)own->buffer.size / sizeof(render::Instance)) : m->copies;
+					const VulkanBackend::VkStorage* const placed = (const VulkanBackend::VkStorage*)draws[i].places;
+					if (placed && !_b._storages.count((VulkanBackend::VkStorage*)placed))
+						continue;
+					const auto& from = placed ? placed->buffer : own ? own->buffer : m->instances;
+					const uint32_t copies = placed || own ? (uint32_t)std::min<size_t>(std::max(draws[i].instance_count, 0), (size_t)from.size / sizeof(render::Instance)) : m->copies;
 					if (!copies)
 						continue;
 					if (own)
 						own->serial = _b._submitted + 1;				// the number of this picture, see end_pass()
-					const VkBuffer buffers[] = { m->buffer.buffer, own ? own->buffer.buffer : m->instances.buffer };
+					const VkBuffer buffers[] = { m->buffer.buffer, from.buffer };
 					vkCmdBindVertexBuffers(c, 0, 2, buffers, starts);
 					vkCmdPushConstants(c, e->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, render::shader_params * sizeof(float), draws[i].params);
 					vkCmdDraw(c, m->count, copies, 0, 0);

@@ -81,6 +81,9 @@ namespace imgui_app::render
 	// the picture and z goes from 0 (near) to 1. Destroyed by destroy_shader().
 	Shader create_mesh_shader(const std::string& source, std::string* error = nullptr);
 
+	// Values kept on the graphics card, which the compute shaders read and write: see create_storage()
+	using Storage = std::uintptr_t;
+
 	// One mesh of a scene, with the params its shader reads
 	struct MeshDraw
 	{
@@ -88,6 +91,9 @@ namespace imgui_app::render
 		float params[shader_params] = {};
 		Instances instances = 0;						// drawn in place of the copies of the mesh; 0: these copies
 		int instance_count = 0;
+		// Copies placed by a compute shader, in place of `instances`: one Instance (two vec4) per copy, read where they are, as
+		// the last compute() left them
+		Storage places = 0;
 	};
 
 	// A picture drawn off screen: ImGui draw data or a shader in, pixels or a texture out
@@ -132,8 +138,6 @@ namespace imgui_app::render
 
 	// Vulkan only: has_compute() tells, and the functions below do nothing or return 0 elsewhere.
 	bool has_compute();
-	// Values kept on the graphics card, which the compute shaders read and write
-	using Storage = std::uintptr_t;
 	// `floats` is a multiple of 4; without `data` the values are zeros
 	Storage create_storage(std::size_t floats, const float* data = nullptr);
 	void destroy_storage(Storage storage);
