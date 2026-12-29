@@ -61,6 +61,11 @@ namespace imgui_app
 		virtual void destroy_shader(render::Shader shader) = 0;
 		virtual render::Mesh create_mesh(const render::Vertex* vertices, int count, const render::Instance* instances, int instance_count) = 0;
 		virtual void destroy_mesh(render::Mesh mesh) = 0;
+		// Buffers of instances: not every backend has them
+		virtual bool has_instances() const { return false; }
+		virtual render::Instances create_instances(int) { return 0; }
+		virtual void update_instances(render::Instances, const render::Instance*, int) {}
+		virtual void destroy_instances(render::Instances) {}
 
 		// The scene layer; null when this graphics API cannot draw a scene (Config::scene then leaves it out of the choice)
 		virtual SceneDevice* scene_device() { return nullptr; }

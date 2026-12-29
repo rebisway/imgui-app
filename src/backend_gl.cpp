@@ -581,7 +581,7 @@ namespace imgui_app
 				for (unsigned i = 3; i < 5; i++)
 				{
 					ext.EnableVertexAttribArray(i);
-					ext.VertexAttribPointer(i, i == 3 ? 4 : 1, GL_FLOAT, GL_FALSE, sizeof(render::Instance), (const void*)(i == 3 ? 0 : 4 * sizeof(float)));
+					ext.VertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, sizeof(render::Instance), (const void*)(i == 3 ? 0 : 4 * sizeof(float)));
 					ext.VertexAttribDivisor(i, 1);
 				}
 				ext.BindVertexArray((unsigned)array);

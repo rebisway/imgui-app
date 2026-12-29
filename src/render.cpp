@@ -88,10 +88,10 @@ namespace imgui_app
 			};
 			const std::string vertex = head
 				+ "layout(location = 0) in vec3 at_;\nlayout(location = 1) in vec3 way_;\nlayout(location = 2) in vec2 tex_;\n"
-				+ "layout(location = 3) in vec4 place_;\nlayout(location = 4) in float spin_;\n" + passed("out")
+				+ "layout(location = 3) in vec4 place_;\nlayout(location = 4) in vec4 spin_;\n" + passed("out")
 				// place_ and spin_ are those of the instance
-				+ "void main() { float c = cos(6.2831853 * spin_), s = sin(6.2831853 * spin_); mat3 spin = mat3(c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c);\n"
-				+ "position_ = spin * (at_ * place_.w) + place_.xyz; normal_ = spin * way_; uv_ = tex_;\n"
+				+ "vec3 spin(vec3 v) { return v + 2.0 * cross(spin_.xyz, cross(spin_.xyz, v) + spin_.w * v); }\n"
+				+ "void main() { position_ = spin(at_ * place_.w) + place_.xyz; normal_ = spin(way_); uv_ = tex_;\n"
 				+ "gl_Position = mat4(param[4], param[5], param[6], param[7]) * vec4(position_, 1.0); }\n";
 			const std::string fragment = head + passed("in") + samplers(vulkan) + (vulkan ? "layout(location = 0) " : "") + "out vec4 color_;\n"
 				+ "#line 1\n" + source + "\nvoid main() { color_ = shade(position_, normal_, uv_); }\n";
@@ -101,7 +101,7 @@ namespace imgui_app
 
 		Mesh create_mesh(const Vertex* vertices, int count, const Instance* instances, int instance_count)
 		{
-			static const Instance alone{ { 0.0f, 0.0f, 0.0f }, 1.0f, 0.0f };
+			static const Instance alone{ { 0.0f, 0.0f, 0.0f }, 1.0f, { 0.0f, 0.0f, 0.0f, 1.0f } };
 			if (!instances || instance_count <= 0)
 				instances = &alone, instance_count = 1;
 			return g_backend && count > 0 ? g_backend->create_mesh(vertices, count, instances, instance_count) : 0;
@@ -111,6 +111,22 @@ namespace imgui_app
 		{
 			if (g_backend && mesh)
 				g_backend->destroy_mesh(mesh);
+		}
+
+		bool has_instances() { return g_backend && g_backend->has_instances(); }
+
+		Instances create_instances(int capacity) { return g_backend && capacity > 0 ? g_backend->create_instances(capacity) : 0; }
+
+		void update_instances(Instances instances, const Instance* data, int count)
+		{
+			if (g_backend && instances && count > 0)
+				g_backend->update_instances(instances, data, count);
+		}
+
+		void destroy_instances(Instances instances)
+		{
+			if (g_backend && instances)
+				g_backend->destroy_instances(instances);
 		}
 
 		void set_shader_cache(const std::string& folder) { g_shader_cache = folder; }

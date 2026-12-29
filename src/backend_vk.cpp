@@ -731,7 +731,7 @@ namespace imgui_app
 					{ 0, sizeof(render::Vertex), VK_VERTEX_INPUT_RATE_VERTEX }, { 1, sizeof(render::Instance), VK_VERTEX_INPUT_RATE_INSTANCE } };
 				const VkVertexInputAttributeDescription attributes[] = {
 					{ 0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0 }, { 1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12 }, { 2, 0, VK_FORMAT_R32G32_SFLOAT, 24 },
-					{ 3, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 0 }, { 4, 1, VK_FORMAT_R32_SFLOAT, 16 } };
+					{ 3, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 0 }, { 4, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 16 } };
 				VkPipelineDepthStencilStateCreateInfo depth{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
 				depth.depthTestEnable = depth.depthWriteEnable = VK_TRUE;
 				depth.depthCompareOp = VK_COMPARE_OP_LESS;
@@ -864,6 +864,47 @@ namespace imgui_app
 					free_buffer(m->buffer);
 					free_buffer(m->instances);
 					delete m;
+				});
+			}
+
+			// A buffer of render::create_instances()
+			struct VkInstances { Buffer buffer; };
+
+			bool has_instances() const override { return true; }
+
+			render::Instances create_instances(int capacity) override
+			{
+				VkInstances* i = new VkInstances;
+				if (!_device || !make_buffer(i->buffer, capacity * sizeof(render::Instance), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vk::Host::Write))
+				{
+					delete i;
+					return 0;
+				}
+				_instance_buffers.insert(i);
+				return (render::Instances)i;
+			}
+
+			// Written in place: only draw_meshes() reads them, and it returns once its picture is finished
+			void update_instances(render::Instances instances, const render::Instance* data, int count) override
+			{
+				VkInstances* i = (VkInstances*)instances;
+				if (!_instance_buffers.count(i))
+					return;
+				std::memcpy(i->buffer.map, data, std::min<size_t>(count * sizeof(render::Instance), (size_t)i->buffer.size));
+				_vma.flush(i->buffer);
+			}
+
+			void destroy_instances(render::Instances instances) override
+			{
+				VkInstances* i = (VkInstances*)instances;
+				if (!_instance_buffers.erase(i))
+				{
+					delete i;						// its buffer went with the device
+					return;
+				}
+				_vma.defer(_submitted, [this, i]() {
+					free_buffer(i->buffer);
+					delete i;
 				});
 			}
 
@@ -1387,6 +1428,7 @@ namespace imgui_app
 			// The targets and meshes alive, owned by the application: their memory is freed with the device
 			std::unordered_set<VkTarget*> _targets;
 			std::unordered_set<VkMesh*> _meshes;
+			std::unordered_set<VkInstances*> _instance_buffers;
 			void release_resources();
 			std::unordered_map<ImTextureID, VkImageView> _target_views;	// the pictures of the targets, for the shaders
 			ImTextureID _black = 0;						// read by the shaders for a missing texture
@@ -1538,10 +1580,14 @@ namespace imgui_app
 					if (!m)
 						continue;
 					const VkDeviceSize starts[] = { 0, 0 };
-					const VkBuffer buffers[] = { m->buffer.buffer, m->instances.buffer };
+					const VulkanBackend::VkInstances* own = (const VulkanBackend::VkInstances*)draws[i].instances;
+					const uint32_t copies = own ? (uint32_t)std::min<size_t>(std::max(draws[i].instance_count, 0), (size_t)own->buffer.size / sizeof(render::Instance)) : m->copies;
+					if (!copies)
+						continue;
+					const VkBuffer buffers[] = { m->buffer.buffer, own ? own->buffer.buffer : m->instances.buffer };
 					vkCmdBindVertexBuffers(c, 0, 2, buffers, starts);
 					vkCmdPushConstants(c, e->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, render::shader_params * sizeof(float), draws[i].params);
-					vkCmdDraw(c, m->count, m->copies, 0, 0);
+					vkCmdDraw(c, m->count, copies, 0, 0);
 				}
 				vkCmdEndRenderPass(c);
 				_b.end_once(c);
@@ -1675,6 +1721,9 @@ namespace imgui_app
 				free_buffer(mesh->instances);
 			}
 			_meshes.clear();
+			for (VkInstances* instances : _instance_buffers)
+				free_buffer(instances->buffer);
+			_instance_buffers.clear();
 		}
 
 		std::unique_ptr<render::Target> VulkanBackend::create_target(int width, int height, bool floating)

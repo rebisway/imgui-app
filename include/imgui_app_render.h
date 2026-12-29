@@ -62,18 +62,32 @@ namespace imgui_app::render
 	// Triangles in space, three vertices each
 	struct Vertex { float position[3], normal[3], uv[2]; };
 	using Mesh = std::uintptr_t;
-	// A copy of the mesh: scaled, turned around the vertical (1 = a full turn), then moved to `at`
-	struct Instance { float at[3], scale, turn; };
+	// A copy of the mesh: scaled, turned by the unit quaternion `turn` (x, y, z, w), then moved to `at`
+	struct Instance { float at[3], scale, turn[4]; };
 	// Without instances, the mesh is drawn once, where its vertices are
 	Mesh create_mesh(const Vertex* vertices, int count, const Instance* instances = nullptr, int instance_count = 0);
 	void destroy_mesh(Mesh mesh);
+	// Copies which change often, apart from the mesh they are drawn with: a buffer of `capacity` instances. Vulkan only:
+	// has_instances() tells, and create_instances() returns 0 elsewhere.
+	using Instances = std::uintptr_t;
+	bool has_instances();
+	Instances create_instances(int capacity);
+	// Replaces the first `count` ones, at most the capacity. The pictures drawn before are not changed.
+	void update_instances(Instances instances, const Instance* data, int count);
+	void destroy_instances(Instances instances);
 	// A shader of meshes: GLSL which defines  vec4 shade(vec3 position, vec3 normal, vec2 uv). It reads image0 to image3,
 	// param[0] to param[3]; param[4] to param[7] are the columns of the matrix from the mesh to clip space, where y = -1 is the top of
 	// the picture and z goes from 0 (near) to 1. Destroyed by destroy_shader().
 	Shader create_mesh_shader(const std::string& source, std::string* error = nullptr);
 
 	// One mesh of a scene, with the params its shader reads
-	struct MeshDraw { Mesh mesh = 0; float params[shader_params] = {}; };
+	struct MeshDraw
+	{
+		Mesh mesh = 0;
+		float params[shader_params] = {};
+		Instances instances = 0;						// drawn in place of the copies of the mesh; 0: these copies
+		int instance_count = 0;
+	};
 
 	// A picture drawn off screen: ImGui draw data or a shader in, pixels or a texture out
 	class Target
