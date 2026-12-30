@@ -3,6 +3,7 @@
 // imgui-app - window, context, fonts, main loop
 
 #include "imgui_app.h"
+#include "imgui_app_render.h"
 #include "bridge.h"
 #include "imgui_app_platform.h"
 #include "backend.h"
@@ -361,6 +362,24 @@ namespace imgui_app
 
 	// Lifetime: GLFW, window, ImGui context and backends are created in this order and released in the reverse order at the end of run().
 	// The application is destroyed first because its destructor may delete GL textures.
+	// F12 shows or hides the frame rate and the graphics card, at the top right of the main window
+	static void performance_overlay(bool& shown)
+	{
+		if (ImGui::IsKeyPressed(ImGuiKey_F12, false))
+			shown = !shown;
+		if (!shown)
+			return;
+		char rate[32];
+		std::snprintf(rate, sizeof(rate), "%.0f FPS  ", ImGui::GetIO().Framerate);
+		const std::string text = rate + render::device_name();
+		const ImGuiViewport* view = ImGui::GetMainViewport();
+		const ImVec2 size = ImGui::CalcTextSize(text.c_str()), margin(8.0f, 4.0f);
+		const ImVec2 at(view->WorkPos.x + view->WorkSize.x - size.x - margin.x * 2.0f, view->WorkPos.y + margin.y);
+		ImDrawList* dl = ImGui::GetForegroundDrawList();
+		dl->AddRectFilled(ImVec2(at.x - margin.x, at.y - margin.y), ImVec2(at.x + size.x + margin.x, at.y + size.y + margin.y), IM_COL32(0, 0, 0, 170), 4.0f);
+		dl->AddText(at, IM_COL32(255, 255, 255, 255), text.c_str());
+	}
+
 	int run(const Config& config, const Factory& factory)
 	{
 		// Diagnostics go to the callback of the configuration, else to stderr
@@ -444,7 +463,7 @@ namespace imgui_app
 
 			// One iteration = one frame: events, the script action of this frame, the interface, drawing, then the swap.
 			// With a script the loop ends when the actions are used up or on `quit`.
-			bool busy = false;
+			bool busy = false, overlay = false;
 			while (code == 0 && !(scripted && bridge.quit_requested()))
 			{
 				if (glfwWindowShouldClose(handle))
@@ -463,6 +482,7 @@ namespace imgui_app
 					bridge.pre_frame(io);							// after the backend read the real mouse: the script overrides it
 				ImGui::NewFrame();
 				app->frame();
+				performance_overlay(overlay);
 				ImGui::Render();
 				if (config.scene)
 				{

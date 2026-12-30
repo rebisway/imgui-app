@@ -59,6 +59,8 @@ int main(int argc, char** argv)
 
 Vulkan is chosen when it is there, else OpenGL. `--renderer opengl` or `config.renderer` asks for one of them.
 
+**F12** shows or hides the frame rate and the graphics card at the top right of the window.
+
 ## Theme, fonts and files
 
 ![A list of files with a title in a large font](images/interface.png)

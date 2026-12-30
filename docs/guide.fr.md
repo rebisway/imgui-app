@@ -59,6 +59,8 @@ int main(int argc, char** argv)
 
 Vulkan est choisi s’il est présent, sinon OpenGL. `--renderer opengl` ou `config.renderer` impose l’un des deux.
 
+**F12** affiche ou masque, en haut à droite de la fenêtre, la cadence d’affichage et la carte graphique.
+
 ## Thème, polices et fichiers
 
 ![Une liste de fichiers avec un titre dans une grande police](images/interface.png)
