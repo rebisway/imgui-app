@@ -101,7 +101,7 @@ En-tête : `include/imgui_app_render.h`, espace de noms `imgui_app::render`. L'a
 | `void draw(ImDrawData*)` | Dessine des données ImGui, sur fond noir. Elles sont disposées pour la taille de la cible, échelle 1 ; construites à la main, elles n'ont pas besoin d'`OwnerViewport`. |
 | `void shade(shader, params, images = nullptr, count = 0)` | Dessine un shader sur toute la cible. |
 | `void draw_mesh(shader, mesh, params, clear, images = nullptr, count = 0, samples = 1)` | Dessine un maillage sur la couleur `clear` (RGBA), parties cachées retirées. `samples` par pixel (1, 2, 4 ou 8) lissent les bords. |
-| `void draw_meshes(shader, draws, draw_count, clear, images = nullptr, count = 0, samples = 1)` | Plusieurs maillages avec une seule profondeur ; le shader et les images sont communs à tous. `samples` comme pour `draw_mesh`. |
+| `void draw_meshes(shader, draws, draw_count, clear, images = nullptr, count = 0, samples = 1, shadow = nullptr)` | Plusieurs maillages avec une seule profondeur ; le shader et les images sont communs à tous. `samples` comme pour `draw_mesh`. `shadow`, facultatif, est un `Shadow` : ce que voit une lumière, dessiné avant pour `sunlight()`. |
 | `bool read(rgba)` | Les pixels, RGBA, lignes du haut vers le bas. |
 | `bool read_floats(rgba)` | Les valeurs d'une cible flottante. |
 | `texture()`, `uv0()`, `uv1()` | Pour l'afficher à l'endroit avec `Image` ou `AddImage`, ou la donner à un autre shader. |
@@ -112,7 +112,7 @@ Un identifiant de texture fait 64 bits (un nom OpenGL, un descripteur Vulkan) : 
 | Fonction | Rôle |
 |---|---|
 | `Shader create_shader(source, &error)` | GLSL qui définit `vec4 shade(vec2 uv)`. 0 et le journal du compilateur en cas d'échec. |
-| `Shader create_mesh_shader(source, &error)` | GLSL qui définit `vec4 shade(vec3 position, vec3 normal, vec2 uv)`, pour `draw_mesh` et `draw_meshes`. |
+| `Shader create_mesh_shader(source, &error, move = "")` | GLSL qui définit `vec4 shade(vec3 position, vec3 normal, vec2 uv)`, pour `draw_mesh` et `draw_meshes`. La source d'un maillage peut appeler `float sunlight()`, 0 dans les ombres d'un `Shadow` et 1 à la lumière. `move`, facultatif, est du GLSL qui définit `vec3 move(vec3 position, vec3 normal, vec2 uv, vec3 at)` : il déplace chaque sommet, `at` étant la place de sa copie. |
 | `void destroy_shader(shader)` | Pour les deux sortes. |
 | `void set_shader_cache(dossier)` | Vulkan : garde les shaders compilés dans ce dossier ; vide = aucun cache. |
 
@@ -123,7 +123,7 @@ Un shader lit `param[0]` à `param[7]` (`shader_params` = 32 flottants) et `imag
 |---|---|
 | `struct Vertex` | `position[3]`, `normal[3]`, `uv[2]`. |
 | `struct Instance` | Une copie : `at[3]`, `scale`, `turn[4]` (quaternion unitaire x, y, z, w). |
-| `Mesh create_mesh(vertices, count, instances = nullptr, instance_count = 0)` | Des triangles, trois sommets chacun ; sans copies, dessiné une fois. |
+| `Mesh create_mesh(vertices, count, instances = nullptr, instance_count = 0, indices = nullptr, index_count = 0)` | Des triangles, trois sommets chacun ; sans copies, dessiné une fois. Avec `indices` (32 bits), trois par triangle, les sommets partagés sont donnés une fois. |
 | `void destroy_mesh(mesh)` | |
 | `int max_samples()` | Le plus d'échantillons par pixel de `draw_mesh` et `draw_meshes` : 1, 2, 4 ou 8 ; au-delà, on s'y ramène. |
 | `bool has_instances()` | Si les copies peuvent avoir leur propre tampon (Vulkan). |
@@ -137,6 +137,15 @@ Un shader lit `param[0]` à `param[7]` (`shader_params` = 32 flottants) et `imag
 | `mesh`, `params` | Le maillage, et les 32 flottants que lit son shader. |
 | `instances`, `instance_count` | Copies dessinées à la place de celles du maillage. |
 | `places` | Ou copies placées par un shader de calcul : une liste de valeurs avec une `Instance` par copie. |
+| `blend` | Mêlé à ce qui est derrière selon l'alpha du shader, sans rien cacher : à donner en dernier, du plus lointain au plus proche. |
+
+`struct Shadow`, Vulkan seulement (`has_shadows()`) :
+| Champ | Rôle |
+|---|---|
+| `draws`, `count` | Ce qui porte des ombres ; `params[16]` à `[31]` sont sa matrice vers l'espace de découpe de la lumière. |
+| `size` | Pixels d'un côté de l'image de la lumière. |
+| `rows[3]` | De (x, y, w, 1) de l'espace de découpe de la scène vers cette image : x et y, puis la profondeur, de 0 à 1. |
+| `bias` | Profondeur sous laquelle une surface ne s'ombre pas elle-même. |
 
 ### Calcul
 Vulkan ; ailleurs, ces fonctions ne font rien ou renvoient 0.

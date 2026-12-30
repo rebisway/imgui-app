@@ -101,7 +101,7 @@ Header: `include/imgui_app_render.h`, namespace `imgui_app::render`. The applica
 | `void draw(ImDrawData*)` | Draws ImGui data, on black. The data is laid out for the size of the target, scale 1; built by hand, it needs no `OwnerViewport`. |
 | `void shade(shader, params, images = nullptr, count = 0)` | Draws a shader over the whole target. |
 | `void draw_mesh(shader, mesh, params, clear, images = nullptr, count = 0, samples = 1)` | Draws a mesh over the colour `clear` (RGBA), hidden parts removed. `samples` per pixel (1, 2, 4 or 8) smooth the edges. |
-| `void draw_meshes(shader, draws, draw_count, clear, images = nullptr, count = 0, samples = 1)` | Several meshes with one depth buffer; the shader and the images are common to all. `samples` as for `draw_mesh`. |
+| `void draw_meshes(shader, draws, draw_count, clear, images = nullptr, count = 0, samples = 1, shadow = nullptr)` | Several meshes with one depth buffer; the shader and the images are common to all. `samples` as for `draw_mesh`. `shadow`, optional, is a `Shadow`: what a light sees, drawn before for `sunlight()`. |
 | `bool read(rgba)` | The pixels, RGBA, rows from the top. |
 | `bool read_floats(rgba)` | The values of a floating target. |
 | `texture()`, `uv0()`, `uv1()` | To show it upright with `Image` or `AddImage`, or to give it to another shader. |
@@ -112,7 +112,7 @@ A texture id is 64 bits (an OpenGL name, a Vulkan descriptor): store it as `ImTe
 | Function | Meaning |
 |---|---|
 | `Shader create_shader(source, &error)` | GLSL which defines `vec4 shade(vec2 uv)`. 0 and the log of the compiler on failure. |
-| `Shader create_mesh_shader(source, &error)` | GLSL which defines `vec4 shade(vec3 position, vec3 normal, vec2 uv)`, for `draw_mesh` and `draw_meshes`. |
+| `Shader create_mesh_shader(source, &error, move = "")` | GLSL which defines `vec4 shade(vec3 position, vec3 normal, vec2 uv)`, for `draw_mesh` and `draw_meshes`. The source of a mesh may call `float sunlight()`, 0 in the shadows of a `Shadow` and 1 in the light. `move`, optional, is GLSL which defines `vec3 move(vec3 position, vec3 normal, vec2 uv, vec3 at)`: it displaces each vertex, `at` being the place of its copy. |
 | `void destroy_shader(shader)` | Both kinds. |
 | `void set_shader_cache(folder)` | Vulkan: keeps the compiled shaders in this folder; empty = no cache. |
 
@@ -123,7 +123,7 @@ A shader reads `param[0]` to `param[7]` (`shader_params` = 32 floats) and `image
 |---|---|
 | `struct Vertex` | `position[3]`, `normal[3]`, `uv[2]`. |
 | `struct Instance` | A copy: `at[3]`, `scale`, `turn[4]` (unit quaternion x, y, z, w). |
-| `Mesh create_mesh(vertices, count, instances = nullptr, instance_count = 0)` | Triangles, three vertices each; without instances, drawn once. |
+| `Mesh create_mesh(vertices, count, instances = nullptr, instance_count = 0, indices = nullptr, index_count = 0)` | Triangles, three vertices each; without instances, drawn once. With `indices` (32 bits), three per triangle, shared vertices are given once. |
 | `void destroy_mesh(mesh)` | |
 | `int max_samples()` | The most samples per pixel of `draw_mesh` and `draw_meshes`: 1, 2, 4 or 8; more are brought down to it. |
 | `bool has_instances()` | Whether copies can have a buffer of their own (Vulkan). |
@@ -137,6 +137,15 @@ A shader reads `param[0]` to `param[7]` (`shader_params` = 32 floats) and `image
 | `mesh`, `params` | The mesh, and the 32 floats its shader reads. |
 | `instances`, `instance_count` | Copies drawn in place of those of the mesh. |
 | `places` | Or copies placed by a compute shader: a storage with one `Instance` per copy. |
+| `blend` | Mixed with what is behind by the alpha of the shader, without hiding anything: give these ones last, the furthest first. |
+
+`struct Shadow`, Vulkan only (`has_shadows()`):
+| Field | Meaning |
+|---|---|
+| `draws`, `count` | What casts shadows; `params[16]` to `[31]` are its matrix to the clip space of the light. |
+| `size` | Pixels along a side of the picture of the light. |
+| `rows[3]` | From (x, y, w, 1) of the clip space of the scene to this picture: x and y, then the depth, from 0 to 1. |
+| `bias` | Depth under which a surface does not shade itself. |
 
 ### Compute
 Vulkan; elsewhere these functions do nothing or return 0.

@@ -66,7 +66,9 @@ namespace imgui_app::render
 	// A copy of the mesh: scaled, turned by the unit quaternion `turn` (x, y, z, w), then moved to `at`
 	struct Instance { float at[3], scale, turn[4]; };
 	// Without instances, the mesh is drawn once, where its vertices are
-	Mesh create_mesh(const Vertex* vertices, int count, const Instance* instances = nullptr, int instance_count = 0);
+	// With `indices`, three per triangle, the corners which several triangles share are given and worked out once
+	Mesh create_mesh(const Vertex* vertices, int count, const Instance* instances = nullptr, int instance_count = 0,
+		const std::uint32_t* indices = nullptr, int index_count = 0);
 	void destroy_mesh(Mesh mesh);
 	// Copies which change often, apart from the mesh they are drawn with: a buffer of `capacity` instances. Vulkan only:
 	// has_instances() tells, and create_instances() returns 0 elsewhere.
@@ -79,7 +81,10 @@ namespace imgui_app::render
 	// A shader of meshes: GLSL which defines  vec4 shade(vec3 position, vec3 normal, vec2 uv). It reads image0 to image3,
 	// param[0] to param[3]; param[4] to param[7] are the columns of the matrix from the mesh to clip space, where y = -1 is the top of
 	// the picture and z goes from 0 (near) to 1. Destroyed by destroy_shader().
-	Shader create_mesh_shader(const std::string& source, std::string* error = nullptr);
+	// `move` is GLSL which defines  vec3 move(vec3 position, vec3 normal, vec2 uv, vec3 at)  and reads the same params: called for
+	// each vertex, it returns where the vertex goes; `at` is the place of its copy. Empty: they stay where they are.
+	// The source may call  float sunlight()  unless it has its own: 0 in the shadows of a Shadow, 1 in the light.
+	Shader create_mesh_shader(const std::string& source, std::string* error = nullptr, const std::string& move = std::string());
 
 	// The most samples per pixel draw_mesh() and draw_meshes() can take: 1, 2, 4 or 8
 	int max_samples();
@@ -97,7 +102,21 @@ namespace imgui_app::render
 		// Copies placed by a compute shader, in place of `instances`: one Instance (two vec4) per copy, read where they are, as
 		// the last compute() left them
 		Storage places = 0;
+		// Mixed with what is behind by the alpha of its shader, and hides nothing: give these ones last, the furthest first
+		bool blend = false;
 	};
+
+	// What a light sees, drawn before the scene for sunlight(). Vulkan only: has_shadows() tells, and it is ignored elsewhere.
+	struct Shadow
+	{
+		const MeshDraw* draws = nullptr;				// what casts shadows, params[16] to [31] being its matrix to the light
+		int count = 0;
+		int size = 2048;								// pixels along a side
+		// From clip space (x, y, w, 1) to the picture of the light: x and y from 0 to 1, then the depth from 0 to 1
+		float rows[3][4] = {};
+		float bias = 0.0f;								// depth under which a surface does not shade itself
+	};
+	bool has_shadows();
 
 	// A picture drawn off screen: ImGui draw data or a shader in, pixels or a texture out
 	class Target
@@ -124,7 +143,7 @@ namespace imgui_app::render
 		// Draws several meshes with one depth buffer: what is nearer hides the rest, whatever the order. The shader and the
 		// textures are common to all of them
 		virtual void draw_meshes(Shader shader, const MeshDraw* draws, int draw_count, const float* clear,
-			const ImTextureID* images = nullptr, int count = 0, int samples = 1) = 0;
+			const ImTextureID* images = nullptr, int count = 0, int samples = 1, const Shadow* shadow = nullptr) = 0;
 		// The values of a floating target as RGBA, rows from the top; false for the other targets
 		virtual bool read_floats(std::vector<float>& rgba) = 0;
 		// The picture as RGBA, rows from the top

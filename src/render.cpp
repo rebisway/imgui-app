@@ -74,7 +74,25 @@ namespace imgui_app
 			return g_backend->create_shader(vertex, fragment, false, error);
 		}
 
-		Shader create_mesh_shader(const std::string& source, std::string* error)
+		// Smoothed over 3 x 3 pixels of the picture of the light; faded where this picture ends
+		static constexpr const char* sunlight_text = R"(float sunlight()
+{
+	vec2 edge = min(sun_.xy, 1.0 - sun_.xy);
+	float inside = to_light_[3].x > 0.0 && sun_.z < 1.0 ? smoothstep(0.0, 0.05, min(edge.x, edge.y)) : 0.0;
+	if (inside == 0.0)
+		return 1.0;
+	vec2 at = sun_.xy * to_light_[3].x, middle = floor(at), f = at - middle - 0.5;
+	vec3 wx = vec3(0.5 * (0.5 - f.x) * (0.5 - f.x), 0.75 - f.x * f.x, 0.5 * (0.5 + f.x) * (0.5 + f.x));
+	vec3 wy = vec3(0.5 * (0.5 - f.y) * (0.5 - f.y), 0.75 - f.y * f.y, 0.5 * (0.5 + f.y) * (0.5 + f.y));
+	float lit = 0.0, depth = sun_.z - to_light_[3].y;
+	for (int y = 0; y < 3; y++)
+		for (int x = 0; x < 3; x++)
+			lit += wx[x] * wy[y] * step(depth, texelFetch(shadow_map_, ivec2(middle) + ivec2(x - 1, y - 1), 0).r);
+	return mix(1.0, lit, inside);
+}
+)";
+
+		Shader create_mesh_shader(const std::string& source, std::string* error, const std::string& move)
 		{
 			if (!g_backend)
 				return 0;
@@ -89,25 +107,32 @@ namespace imgui_app
 					text += (vulkan ? "layout(location = " + std::to_string(i) + ") " : std::string()) + way + " " + names[i] + ";\n";
 				return text;
 			};
-			const std::string vertex = head
+			const std::string light = vulkan ? "layout(set = 0, binding = 5) uniform Light_ { vec4 to_light_[4]; };\n" : "";
+			const std::string vertex = head + light + (vulkan ? "layout(location = 3) out vec3 sun_;\n" : "")
 				+ "layout(location = 0) in vec3 at_;\nlayout(location = 1) in vec3 way_;\nlayout(location = 2) in vec2 tex_;\n"
 				+ "layout(location = 3) in vec4 place_;\nlayout(location = 4) in vec4 spin_;\n" + passed("out")
 				// place_ and spin_ are those of the instance
 				+ "vec3 spin(vec3 v) { return v + 2.0 * cross(spin_.xyz, cross(spin_.xyz, v) + spin_.w * v); }\n"
+				+ (move.empty() ? std::string() : "#line 1\n" + move + "\n")
 				+ "void main() { position_ = spin(at_ * place_.w) + place_.xyz; normal_ = spin(way_); uv_ = tex_;\n"
-				+ "gl_Position = mat4(param[4], param[5], param[6], param[7]) * vec4(position_, 1.0); }\n";
+				+ (move.empty() ? "" : "position_ = move(position_, normal_, uv_, place_.xyz);\n")
+				+ "gl_Position = mat4(param[4], param[5], param[6], param[7]) * vec4(position_, 1.0);\n"
+				+ (vulkan ? "for (int i = 0; i < 3; i++) sun_[i] = dot(to_light_[i], vec4(gl_Position.xyw, 1.0));\n" : "") + "}\n";
 			const std::string fragment = head + passed("in") + samplers(vulkan) + (vulkan ? "layout(location = 0) " : "") + "out vec4 color_;\n"
+				+ light + (vulkan ? "layout(location = 3) in vec3 sun_;\nlayout(set = 0, binding = 4) uniform sampler2D shadow_map_;\n" : "")
+				// a script which has its own function of this name keeps it
+				+ (source.find("float sunlight(") != std::string::npos ? "" : vulkan ? sunlight_text : "float sunlight() { return 1.0; }\n")
 				+ "#line 1\n" + source + "\nvoid main() { color_ = shade(position_, normal_, uv_); }\n";
 			g_backend->shader_cache = g_shader_cache;
 			return g_backend->create_shader(vertex, fragment, true, error);
 		}
 
-		Mesh create_mesh(const Vertex* vertices, int count, const Instance* instances, int instance_count)
+		Mesh create_mesh(const Vertex* vertices, int count, const Instance* instances, int instance_count, const std::uint32_t* indices, int index_count)
 		{
 			static const Instance alone{ { 0.0f, 0.0f, 0.0f }, 1.0f, { 0.0f, 0.0f, 0.0f, 1.0f } };
 			if (!instances || instance_count <= 0)
 				instances = &alone, instance_count = 1;
-			return g_backend && count > 0 ? g_backend->create_mesh(vertices, count, instances, instance_count) : 0;
+			return g_backend && count > 0 ? g_backend->create_mesh(vertices, count, instances, instance_count, indices, indices ? index_count : 0) : 0;
 		}
 
 		void destroy_mesh(Mesh mesh)
@@ -118,6 +143,7 @@ namespace imgui_app
 
 		int max_samples() { return g_backend ? g_backend->max_samples() : 1; }
 
+		bool has_shadows() { return g_backend && g_backend->has_shadows(); }
 		bool has_instances() { return g_backend && g_backend->has_instances(); }
 
 		Instances create_instances(int capacity) { return g_backend && capacity > 0 ? g_backend->create_instances(capacity) : 0; }

@@ -95,6 +95,7 @@ namespace imgui_app
 			void (APIENTRY* BlitFramebuffer)(int, int, int, int, int, int, int, int, unsigned, unsigned) = nullptr;
 			void (APIENTRY* VertexAttribDivisor)(unsigned, unsigned) = nullptr;
 			void (APIENTRY* DrawArraysInstanced)(unsigned, int, int, int) = nullptr;
+			void (APIENTRY* BlendFuncSeparate)(unsigned, unsigned, unsigned, unsigned) = nullptr;
 			bool shaders = false, multisample = false;
 
 			void load()
@@ -116,7 +117,7 @@ namespace imgui_app
 					& get(GenRenderbuffers, "glGenRenderbuffers") & get(BindRenderbuffer, "glBindRenderbuffer")
 					& get(RenderbufferStorage, "glRenderbufferStorage") & get(FramebufferRenderbuffer, "glFramebufferRenderbuffer")
 					& get(DeleteRenderbuffers, "glDeleteRenderbuffers")
-					& get(VertexAttribDivisor, "glVertexAttribDivisor") & get(DrawArraysInstanced, "glDrawArraysInstanced");
+					& get(VertexAttribDivisor, "glVertexAttribDivisor") & get(DrawArraysInstanced, "glDrawArraysInstanced") & get(BlendFuncSeparate, "glBlendFuncSeparate");
 				multisample = get(RenderbufferStorageMultisample, "glRenderbufferStorageMultisample") & get(BlitFramebuffer, "glBlitFramebuffer");
 				framebuffers = get(GenFramebuffers, "glGenFramebuffers") & get(DeleteFramebuffers, "glDeleteFramebuffers")
 					& get(BindFramebuffer, "glBindFramebuffer") & get(FramebufferTexture2D, "glFramebufferTexture2D")
@@ -217,7 +218,7 @@ namespace imgui_app
 			}
 
 			void draw_meshes(render::Shader shader, const render::MeshDraw* draws, int draw_count, const float* clear,
-				const ImTextureID* images, int count, int samples) override
+				const ImTextureID* images, int count, int samples, const render::Shadow*) override
 			{
 				if (!_valid || !shader)
 					return;
@@ -249,17 +250,27 @@ namespace imgui_app
 				const GLint location = ext.GetUniformLocation((unsigned)shader, "param");
 				GLint bound[render::shader_images]{};
 				bind_images((unsigned)shader, images, count, bound);
+				bool blending = false;
 				for (int i = 0; i < draw_count; i++)
 				{
 					const GLMesh* m = (const GLMesh*)draws[i].mesh;
 					if (!m)
 						continue;
+					if (draws[i].blend != blending)
+					{
+						blending = draws[i].blend;
+						(blending ? glEnable : glDisable)(GL_BLEND);
+						glDepthMask(blending ? GL_FALSE : GL_TRUE);
+						ext.BlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+					}
 					ext.Uniform4fv(location, render::shader_params / 4, draws[i].params);
 					ext.BindVertexArray(m->array);
 					ext.DrawArraysInstanced(GL_TRIANGLES, 0, m->count, m->copies);
 				}
 				restore_images(bound);
 				glDisable(GL_DEPTH_TEST);
+				glDisable(GL_BLEND);
+				glDepthMask(GL_TRUE);
 				if (smooth)
 				{
 					ext.BindFramebuffer(READ_FRAMEBUFFER, _sample_frame);
@@ -613,11 +624,17 @@ namespace imgui_app
 
 			int max_samples() const override { return most_samples(); }
 
-			render::Mesh create_mesh(const render::Vertex* vertices, int count, const render::Instance* instances, int instance_count) override
+			render::Mesh create_mesh(const render::Vertex* vertices, int count, const render::Instance* instances, int instance_count,
+				const std::uint32_t* indices, int index_count) override
 			{
 				ext.load();
 				if (!ext.shaders)
 					return 0;
+				std::vector<render::Vertex> corners;				// one by one here
+				for (int i = 0; i < index_count; i++)
+					corners.push_back(vertices[indices[i]]);
+				if (index_count)
+					vertices = corners.data(), count = index_count;
 				GLint array = 0, buffer = 0;
 				glGetIntegerv(VERTEX_ARRAY_BINDING, &array);
 				glGetIntegerv(ARRAY_BUFFER_BINDING, &buffer);

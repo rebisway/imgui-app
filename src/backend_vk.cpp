@@ -79,6 +79,7 @@ namespace imgui_app
 			VkDescriptorPool pool = VK_NULL_HANDLE;
 			VkDescriptorSet set = VK_NULL_HANDLE;		// of a picture
 			VkDescriptorSet storage_set = VK_NULL_HANDLE;	// of a computation
+			Buffer light;								// of a picture of meshes: the values of its Shadow
 			uint64_t serial = 0;						// number of its submit; 0: free, see completed()
 		};
 		constexpr size_t passes_in_flight = 32;			// past this number, the oldest one is waited for
@@ -339,11 +340,14 @@ namespace imgui_app
 				vkCreateSampler(_device, &sampler, nullptr, &_sampler);
 
 				// the textures of the shaders: the same layout for all of them
-				VkDescriptorSetLayoutBinding bindings[render::shader_images]{};
+				VkDescriptorSetLayoutBinding bindings[render::shader_images + 2]{};
 				for (int i = 0; i < render::shader_images; i++)
 					bindings[i] = { (uint32_t)i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+				// for the meshes: the picture of the light, and how to go there
+				bindings[light_map] = { light_map, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+				bindings[light_values] = { light_values, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
 				VkDescriptorSetLayoutCreateInfo set_layout{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-				set_layout.bindingCount = render::shader_images;
+				set_layout.bindingCount = render::shader_images + 2;
 				set_layout.pBindings = bindings;
 				// and the buffers of the compute shaders
 				VkDescriptorSetLayoutBinding storages[render::compute_buffers]{};
@@ -366,10 +370,10 @@ namespace imgui_app
 				release_resources();					// what the application still holds
 				if (_recorder)
 					_recorder->shutdown();					// its buffers and textures are in the allocator
-				_vma.destroy();
 				for (Pass& p : _passes)
 					free_pass(p);
 				_passes.clear();
+				_vma.destroy();
 				if (_set_layout)
 					vkDestroyDescriptorSetLayout(_device, _set_layout, nullptr);
 				if (_storage_layout)
@@ -436,11 +440,11 @@ namespace imgui_app
 				command.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
 				command.commandBufferCount = 1;
 				const VkFenceCreateInfo fence{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-				const VkDescriptorPoolSize sizes[] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, render::shader_images },
-					{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, render::compute_buffers } };
+				const VkDescriptorPoolSize sizes[] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, render::shader_images + 1 },
+					{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, render::compute_buffers }, { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 } };
 				VkDescriptorPoolCreateInfo pool{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
 				pool.maxSets = 2;
-				pool.poolSizeCount = 2;
+				pool.poolSizeCount = 3;
 				pool.pPoolSizes = sizes;
 				if (vkAllocateCommandBuffers(_device, &command, &p.command) != VK_SUCCESS || vkCreateFence(_device, &fence, nullptr, &p.fence) != VK_SUCCESS
 					|| vkCreateDescriptorPool(_device, &pool, nullptr, &p.pool) != VK_SUCCESS)
@@ -458,6 +462,7 @@ namespace imgui_app
 			// At once: it must be finished
 			void free_pass(Pass& p)
 			{
+				free_buffer(p.light);
 				if (p.pool)
 					vkDestroyDescriptorPool(_device, p.pool, nullptr);
 				if (p.fence)
@@ -506,6 +511,32 @@ namespace imgui_app
 					return nullptr;
 				begin_commands(*p);
 				return p;
+			}
+
+			// What sunlight() reads: the picture of the light, null without one. False on failure
+			bool bind_light(Pass& p, VkImageView map, const render::Shadow* shadow)
+			{
+				float values[16]{};
+				if (map && shadow)
+				{
+					std::memcpy(values, shadow->rows, sizeof(shadow->rows));
+					values[12] = (float)shadow->size, values[13] = shadow->bias;
+				}
+				if (!p.light.buffer && !make_buffer(p.light, sizeof(values), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, vk::Host::Write))
+					return false;
+				std::memcpy(p.light.map, values, sizeof(values));
+				_vma.flush(p.light);
+				if (!map)
+					map = _images.at(_black).view;				// made by bind_images()
+				const VkDescriptorImageInfo image{ _sampler, map, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+				const VkDescriptorBufferInfo buffer{ p.light.buffer, 0, sizeof(values) };
+				VkWriteDescriptorSet writes[2]{};
+				for (VkWriteDescriptorSet& w : writes)
+					w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET }, w.dstSet = p.set, w.descriptorCount = 1;
+				writes[0].dstBinding = light_map, writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, writes[0].pImageInfo = &image;
+				writes[1].dstBinding = light_values, writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, writes[1].pBufferInfo = &buffer;
+				vkUpdateDescriptorSets(_device, 2, writes, 0, nullptr);
+				return true;
 			}
 
 			void end_pass(Pass& p)
@@ -730,12 +761,14 @@ namespace imgui_app
 
 			// A shader of render::create_shader(): a pipeline which draws one triangle, for the passes of the targets
 			static constexpr VkFormat float_format = VK_FORMAT_R16G16B16A16_SFLOAT;
+			static constexpr uint32_t light_map = render::shader_images, light_values = light_map + 1;	// bindings
 
 			struct Effect
 			{
 				VkPipelineLayout layout = VK_NULL_HANDLE;
-				// of a picture: for the targets of bytes, and of floats; of a mesh: for 1, 2, 4 and 8 samples, the last ones made when they are used
-				VkPipeline pipeline[4]{};
+				// of a picture: for the targets of bytes, and of floats; of a mesh: for 1, 2, 4 and 8 samples, then the same blended, then
+				// for the picture of the light; all but the first one are made when they are used
+				VkPipeline pipeline[9]{};
 				VkShaderModule modules[2]{};			// kept for the pipelines to come of a mesh
 			};
 
@@ -860,15 +893,16 @@ namespace imgui_app
 			}
 
 			// The pipeline of a mesh shader for this pass; null when it cannot be made
-			VkPipeline mesh_pipeline(Effect& e, VkRenderPass pass, int samples)
+			enum class Look { Solid, Blended, Shadow };
+			VkPipeline mesh_pipeline(Effect& e, VkRenderPass pass, int samples, Look look)
 			{
-				VkPipeline& pipeline = e.pipeline[samples >= 8 ? 3 : samples / 2];
+				VkPipeline& pipeline = e.pipeline[look == Look::Shadow ? 8 : (samples >= 8 ? 3 : samples / 2) + (look == Look::Blended ? 4 : 0)];
 				if (!pipeline)
-					make_pipeline(e, pipeline, pass, true, samples);
+					make_pipeline(e, pipeline, pass, true, samples, look);
 				return pipeline;
 			}
 
-			bool make_pipeline(const Effect& e, VkPipeline& pipeline, VkRenderPass pass, bool mesh, int samples = 1)
+			bool make_pipeline(const Effect& e, VkPipeline& pipeline, VkRenderPass pass, bool mesh, int samples = 1, Look look = Look::Solid)
 			{
 				VkPipelineShaderStageCreateInfo stages[2]{};
 				for (int i = 0; i < 2; i++)
@@ -885,19 +919,24 @@ namespace imgui_app
 				viewport.viewportCount = viewport.scissorCount = 1;
 				VkPipelineRasterizationStateCreateInfo raster{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
 				raster.lineWidth = 1.0f;
+				raster.depthBiasEnable = look == Look::Shadow;
+				raster.depthBiasSlopeFactor = 1.5f;
 				VkPipelineMultisampleStateCreateInfo multisample{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
 				multisample.rasterizationSamples = (VkSampleCountFlagBits)samples;
 				VkPipelineColorBlendAttachmentState attachment{};
 				attachment.colorWriteMask = 0xF;
+				attachment.blendEnable = look == Look::Blended;
+				attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA, attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+				attachment.dstColorBlendFactor = attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
 				VkPipelineColorBlendStateCreateInfo blend{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
-				blend.attachmentCount = 1;
+				blend.attachmentCount = look == Look::Shadow ? 0 : 1;
 				blend.pAttachments = &attachment;
 				const VkDynamicState states[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
 				VkPipelineDynamicStateCreateInfo dynamic{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
 				dynamic.dynamicStateCount = 2;
 				dynamic.pDynamicStates = states;
 				VkGraphicsPipelineCreateInfo info{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
-				info.stageCount = 2;
+				info.stageCount = look == Look::Shadow ? 1 : 2;	// depths need no colour
 				info.pStages = stages;
 				info.pVertexInputState = &input;
 				info.pInputAssemblyState = &assembly;
@@ -915,7 +954,8 @@ namespace imgui_app
 					{ 0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0 }, { 1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12 }, { 2, 0, VK_FORMAT_R32G32_SFLOAT, 24 },
 					{ 3, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 0 }, { 4, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 16 } };
 				VkPipelineDepthStencilStateCreateInfo depth{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
-				depth.depthTestEnable = depth.depthWriteEnable = VK_TRUE;
+				depth.depthTestEnable = VK_TRUE;
+				depth.depthWriteEnable = look != Look::Blended;
 				depth.depthCompareOp = VK_COMPARE_OP_LESS;
 				if (mesh)
 				{
@@ -1025,28 +1065,72 @@ namespace imgui_app
 				return pass;
 			}
 
+			// The pass of the picture of a light: depths alone, read by the shaders of the meshes
+			VkRenderPass make_shadow_pass()
+			{
+				VkAttachmentDescription depth{};
+				depth.format = depth_format;
+				depth.samples = VK_SAMPLE_COUNT_1_BIT;
+				depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+				depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+				depth.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+				depth.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+				depth.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+				depth.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+				const VkAttachmentReference reference{ 0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
+				VkSubpassDescription subpass{};
+				subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+				subpass.pDepthStencilAttachment = &reference;
+				constexpr VkPipelineStageFlags tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+				VkSubpassDependency dependencies[2]{};
+				dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+				dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | tests;		// the picture before still reads it
+				dependencies[0].dstStageMask = tests;
+				dependencies[0].srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+				dependencies[0].dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+				dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+				dependencies[1].srcStageMask = tests;
+				dependencies[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+				dependencies[1].srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+				dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+				VkRenderPassCreateInfo info{ VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
+				info.attachmentCount = info.subpassCount = 1;
+				info.pAttachments = &depth;
+				info.pSubpasses = &subpass;
+				info.dependencyCount = 2;
+				info.pDependencies = dependencies;
+				VkRenderPass pass = VK_NULL_HANDLE;
+				vkCreateRenderPass(_device, &info, nullptr, &pass);
+				return pass;
+			}
+
+			bool has_shadows() const override { return true; }
+
 			// A mesh of render::create_mesh()
 			struct VkMesh
 			{
-				Buffer buffer, instances;
-				uint32_t count = 0, copies = 0;
+				Buffer buffer, instances, indices;			// `indices`: none when the vertices are in order
+				uint32_t count = 0, copies = 0;				// `count`: of the indices, or of the vertices
 			};
 
-			render::Mesh create_mesh(const render::Vertex* vertices, int count, const render::Instance* instances, int instance_count) override
+			render::Mesh create_mesh(const render::Vertex* vertices, int count, const render::Instance* instances, int instance_count,
+				const std::uint32_t* indices, int index_count) override
 			{
 				VkMesh* m = new VkMesh;
-				m->count = (uint32_t)count;
+				m->count = (uint32_t)(index_count ? index_count : count);
 				m->copies = (uint32_t)instance_count;
-				auto fill = [this](Buffer& buffer, const void* data, size_t size) {
-					if (!_device || !make_buffer(buffer, size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vk::Host::Write))
+				auto fill = [this](Buffer& buffer, const void* data, size_t size, VkBufferUsageFlags usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) {
+					if (!_device || !make_buffer(buffer, size, usage, vk::Host::Write))
 						return false;
 					std::memcpy(buffer.map, data, size);
 					_vma.flush(buffer);
 					return true;
 				};
-				if (!fill(m->buffer, vertices, count * sizeof(render::Vertex)) || !fill(m->instances, instances, instance_count * sizeof(render::Instance)))
+				if (!fill(m->buffer, vertices, count * sizeof(render::Vertex)) || !fill(m->instances, instances, instance_count * sizeof(render::Instance))
+					|| (index_count && !fill(m->indices, indices, index_count * sizeof(std::uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT)))
 				{
 					free_buffer(m->buffer);
+					free_buffer(m->instances);
 					delete m;
 					return 0;
 				}
@@ -1065,6 +1149,7 @@ namespace imgui_app
 				_vma.defer(_submitted, [this, m]() {
 					free_buffer(m->buffer);
 					free_buffer(m->instances);
+					free_buffer(m->indices);
 					delete m;
 				});
 			}
@@ -2000,6 +2085,7 @@ namespace imgui_app
 				const VkRenderPass pass = _pass;
 				Image image = _image;
 				release_mesh_frame();
+				release_light_frame();
 				_b._vma.defer(_b._submitted, [b, frame, pass, image]() mutable {
 					if (frame)
 						vkDestroyFramebuffer(b->_device, frame, nullptr);
@@ -2017,6 +2103,7 @@ namespace imgui_app
 			{
 				_b._target_views.erase((ImTextureID)_image.set);
 				_mesh.free(_b);
+				_light.free(_b);
 				if (_frame)
 					vkDestroyFramebuffer(_b._device, _frame, nullptr);
 				if (_pass)
@@ -2056,7 +2143,7 @@ namespace imgui_app
 			}
 
 			void draw_meshes(render::Shader shader, const render::MeshDraw* draws, int draw_count, const float* clear_to,
-				const ImTextureID* images, int count, int samples) override
+				const ImTextureID* images, int count, int samples, const render::Shadow* shadow) override
 			{
 				VulkanBackend::Effect* e = (VulkanBackend::Effect*)shader;
 				if (!_valid || _floating || !e)
@@ -2067,14 +2154,35 @@ namespace imgui_app
 					wanted /= 2;
 				if (!make_mesh_frame(wanted) && (wanted == 1 || !make_mesh_frame(wanted = 1)))
 					return;
-				const VkPipeline pipeline = _b.mesh_pipeline(*e, _mesh.pass, wanted);
-				if (!pipeline)
+				using Look = VulkanBackend::Look;
+				if (!_b.mesh_pipeline(*e, _mesh.pass, wanted, Look::Solid))
 					return;
+				if (shadow && (shadow->size < 1 || !make_light_frame(shadow->size) || !_b.mesh_pipeline(*e, _light.pass, 1, Look::Shadow)))
+					shadow = nullptr;
 				Pass* const slot = _b.begin_pass(images, count);
 				if (!slot)
 					return;
+				if (!_b.bind_light(*slot, shadow ? _light.depth.view : VK_NULL_HANDLE, shadow))
+				{
+					vkEndCommandBuffer(slot->command);
+					return;
+				}
 				const VkCommandBuffer c = slot->command;
 				_b.read_as_places(c, draws, draw_count, _b._submitted + 1);
+				if (shadow)
+				{
+					VkClearValue far_away{};
+					far_away.depthStencil = { 1.0f, 0 };
+					VkRenderPassBeginInfo light{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+					light.renderPass = _light.pass;
+					light.framebuffer = _light.frame;
+					light.renderArea.extent = { (uint32_t)shadow->size, (uint32_t)shadow->size };
+					light.clearValueCount = 1;
+					light.pClearValues = &far_away;
+					vkCmdBeginRenderPass(c, &light, VK_SUBPASS_CONTENTS_INLINE);
+					record(c, *e, *slot, shadow->draws, shadow->count, shadow->size, shadow->size, [&](bool) { return _b.mesh_pipeline(*e, _light.pass, 1, Look::Shadow); });
+					vkCmdEndRenderPass(c);
+				}
 				VkClearValue values[2]{};
 				std::copy(clear_to, clear_to + 4, values[0].color.float32);
 				values[1].depthStencil = { 1.0f, 0 };
@@ -2085,12 +2193,21 @@ namespace imgui_app
 				pass.clearValueCount = 2;
 				pass.pClearValues = values;
 				vkCmdBeginRenderPass(c, &pass, VK_SUBPASS_CONTENTS_INLINE);
-				const VkViewport viewport{ 0.0f, 0.0f, (float)_width, (float)_height, 0.0f, 1.0f };
-				const VkRect2D scissor{ { 0, 0 }, { (uint32_t)_width, (uint32_t)_height } };
+				record(c, *e, *slot, draws, draw_count, _width, _height, [&](bool blend) { return _b.mesh_pipeline(*e, _mesh.pass, wanted, blend ? Look::Blended : Look::Solid); });
+				vkCmdEndRenderPass(c);
+				_b.end_pass(*slot);
+			}
+
+			// The meshes, into the pass which was begun; `pipeline_of` gives the pipeline for the blended ones or for the others
+			template<class PipelineOf>
+			void record(VkCommandBuffer c, const VulkanBackend::Effect& e, const Pass& slot, const render::MeshDraw* draws, int draw_count, int width, int height, const PipelineOf& pipeline_of)
+			{
+				const VkViewport viewport{ 0.0f, 0.0f, (float)width, (float)height, 0.0f, 1.0f };
+				const VkRect2D scissor{ { 0, 0 }, { (uint32_t)width, (uint32_t)height } };
 				vkCmdSetViewport(c, 0, 1, &viewport);
 				vkCmdSetScissor(c, 0, 1, &scissor);
-				vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-				vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, e->layout, 0, 1, &slot->set, 0, nullptr);
+				vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, e.layout, 0, 1, &slot.set, 0, nullptr);
+				VkPipeline bound = VK_NULL_HANDLE;
 				for (int i = 0; i < draw_count; i++)
 				{
 					const VulkanBackend::VkMesh* m = (const VulkanBackend::VkMesh*)draws[i].mesh;
@@ -2108,13 +2225,22 @@ namespace imgui_app
 						continue;
 					if (own)
 						own->serial = _b._submitted + 1;				// the number of this picture, see end_pass()
+					const VkPipeline pipeline = pipeline_of(draws[i].blend);
+					if (!pipeline)
+						continue;
+					if (pipeline != bound)
+						vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = pipeline);
 					const VkBuffer buffers[] = { m->buffer.buffer, from.buffer };
 					vkCmdBindVertexBuffers(c, 0, 2, buffers, starts);
-					vkCmdPushConstants(c, e->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, render::shader_params * sizeof(float), draws[i].params);
-					vkCmdDraw(c, m->count, copies, 0, 0);
+					vkCmdPushConstants(c, e.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, render::shader_params * sizeof(float), draws[i].params);
+					if (m->indices.buffer)
+					{
+						vkCmdBindIndexBuffer(c, m->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+						vkCmdDrawIndexed(c, m->count, copies, 0, 0, 0);
+					}
+					else
+						vkCmdDraw(c, m->count, copies, 0, 0);
 				}
-				vkCmdEndRenderPass(c);
-				_b.end_pass(*slot);
 			}
 
 			void draw(ImDrawData* data) override
@@ -2232,6 +2358,43 @@ namespace imgui_app
 				_mesh = MeshFrame();
 			}
 
+			void release_light_frame()
+			{
+				VulkanBackend* b = &_b;
+				if (_light.samples)
+					_b._vma.defer(_b._submitted, [b, old = _light]() mutable { old.free(*b); });
+				_light = MeshFrame(), _light_size = 0;
+			}
+
+			// Made at the first shadow, and again when its size changes
+			bool make_light_frame(int size)
+			{
+				if (_light_size == size)
+					return true;
+				release_light_frame();
+				MeshFrame made;
+				made.samples = 1;
+				made.pass = _b.make_shadow_pass();
+				bool ok = made.pass && _b.make_image(made.depth, size, size, _b.depth_format, 1, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, false);
+				if (ok)
+				{
+					VkFramebufferCreateInfo fb{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+					fb.renderPass = made.pass;
+					fb.attachmentCount = 1;
+					fb.pAttachments = &made.depth.view;
+					fb.width = fb.height = (uint32_t)size;
+					fb.layers = 1;
+					ok = vkCreateFramebuffer(_b._device, &fb, nullptr, &made.frame) == VK_SUCCESS;
+				}
+				if (!ok)
+				{
+					made.free(_b);
+					return false;
+				}
+				_light = made, _light_size = size;
+				return true;
+			}
+
 			// Made at the first mesh, and again when the number of samples changes
 			bool make_mesh_frame(int samples)
 			{
@@ -2267,6 +2430,8 @@ namespace imgui_app
 
 			VulkanBackend& _b;
 			MeshFrame _mesh;
+			MeshFrame _light;							// what the light sees: depths alone
+			int _light_size = 0;
 			int _width, _height;
 			bool _floating;
 			Image _image;
@@ -2285,6 +2450,7 @@ namespace imgui_app
 			{
 				free_buffer(mesh->buffer);
 				free_buffer(mesh->instances);
+				free_buffer(mesh->indices);
 			}
 			_meshes.clear();
 			for (VkInstances* instances : _instance_buffers)
