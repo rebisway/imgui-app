@@ -35,9 +35,11 @@ namespace imgui_app
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace imgui_app
@@ -81,6 +83,8 @@ namespace imgui_app
 			VkDescriptorSet storage_set = VK_NULL_HANDLE;	// of a computation
 			Buffer light;								// of a picture of meshes: the values of its Shadow
 			uint64_t serial = 0;						// number of its submit; 0: free, see completed()
+			VkQueryPool times = VK_NULL_HANDLE;			// when it began and ended, for `spent`
+			std::shared_ptr<float> spent;				// milliseconds of the picture, for its target
 		};
 		constexpr size_t passes_in_flight = 32;			// past this number, the oldest one is waited for
 
@@ -285,6 +289,17 @@ namespace imgui_app
 					return false;
 				}
 
+				// whether it tells the time, and with how many bits
+				uint32_t families = 0;
+				vkGetPhysicalDeviceQueueFamilyProperties(_physical, &families, nullptr);
+				std::vector<VkQueueFamilyProperties> known(families);
+				vkGetPhysicalDeviceQueueFamilyProperties(_physical, &families, known.data());
+				VkPhysicalDeviceProperties chosen;
+				vkGetPhysicalDeviceProperties(_physical, &chosen);
+				const uint32_t bits = known[_family].timestampValidBits;
+				_time_unit = bits ? chosen.limits.timestampPeriod : 0.0f;
+				_time_mask = bits >= 64 ? ~0ull : (1ull << bits) - 1;
+
 				const float priority = 1.0f;
 				VkDeviceQueueCreateInfo queue{ VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
 				queue.queueFamilyIndex = _family;
@@ -338,6 +353,8 @@ namespace imgui_app
 				sampler.maxLod = VK_LOD_CLAMP_NONE;
 				sampler.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
 				vkCreateSampler(_device, &sampler, nullptr, &_sampler);
+				sampler.addressModeU = sampler.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+				vkCreateSampler(_device, &sampler, nullptr, &_round_sampler);
 
 				// the textures of the shaders: the same layout for all of them
 				VkDescriptorSetLayoutBinding bindings[render::shader_images + 2]{};
@@ -381,13 +398,15 @@ namespace imgui_app
 				_set_layout = _storage_layout = VK_NULL_HANDLE;
 				if (_sampler)
 					vkDestroySampler(_device, _sampler, nullptr);
+				if (_round_sampler)
+					vkDestroySampler(_device, _round_sampler, nullptr);
 				if (_once_pool)
 					vkDestroyCommandPool(_device, _once_pool, nullptr);
 				if (_device)
 					vkDestroyDevice(_device, nullptr);
 				if (_instance)
 					vkDestroyInstance(_instance, nullptr);
-				_sampler = VK_NULL_HANDLE, _once_pool = VK_NULL_HANDLE, _device = VK_NULL_HANDLE, _instance = VK_NULL_HANDLE;
+				_sampler = _round_sampler = VK_NULL_HANDLE, _once_pool = VK_NULL_HANDLE, _device = VK_NULL_HANDLE, _instance = VK_NULL_HANDLE;
 			}
 
 			void wait_idle() { if (_device) vkDeviceWaitIdle(_device); }
@@ -453,6 +472,13 @@ namespace imgui_app
 				set.descriptorPool = p.pool;
 				set.descriptorSetCount = 1;
 				set.pSetLayouts = &_set_layout;
+				if (_time_unit > 0.0f)
+				{
+					VkQueryPoolCreateInfo times{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+					times.queryType = VK_QUERY_TYPE_TIMESTAMP;
+					times.queryCount = 2;
+					vkCreateQueryPool(_device, &times, nullptr, &p.times);		// without it, the times stay unknown
+				}
 				if (vkAllocateDescriptorSets(_device, &set, &p.set) != VK_SUCCESS)
 					return false;
 				set.pSetLayouts = &_storage_layout;
@@ -463,6 +489,8 @@ namespace imgui_app
 			void free_pass(Pass& p)
 			{
 				free_buffer(p.light);
+				if (p.times)
+					vkDestroyQueryPool(_device, p.times, nullptr);
 				if (p.pool)
 					vkDestroyDescriptorPool(_device, p.pool, nullptr);
 				if (p.fence)
@@ -493,7 +521,17 @@ namespace imgui_app
 					free = _passes.insert(_passes.end(), made);
 				}
 				free->serial = 0;
+				read_times(*free);
 				return &*free;
+			}
+
+			// The time of the picture which this one held, once it is over
+			void read_times(Pass& p)
+			{
+				uint64_t at[2]{};
+				if (p.spent && p.times && vkGetQueryPoolResults(_device, p.times, 0, 2, sizeof(at), at, sizeof(at[0]), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+					*p.spent = (float)((double)((at[1] - at[0]) & _time_mask) * _time_unit / 1e6);
+				p.spent.reset();
 			}
 
 			void begin_commands(Pass& p)
@@ -504,12 +542,18 @@ namespace imgui_app
 			}
 
 			// Ready to record a picture which reads these textures; null on failure
-			Pass* begin_pass(const ImTextureID* images, int count)
+			Pass* begin_pass(const ImTextureID* images, int count, const std::shared_ptr<float>& spent)
 			{
 				Pass* const p = free_slot();
 				if (!p || !bind_images(p->set, images, count))
 					return nullptr;
 				begin_commands(*p);
+				if (p->times)
+				{
+					p->spent = spent;
+					vkCmdResetQueryPool(p->command, p->times, 0, 2);
+					vkCmdWriteTimestamp(p->command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, p->times, 0);
+				}
 				return p;
 			}
 
@@ -541,6 +585,8 @@ namespace imgui_app
 
 			void end_pass(Pass& p)
 			{
+				if (p.spent)
+					vkCmdWriteTimestamp(p.command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, p.times, 1);
 				vkEndCommandBuffer(p.command);
 				VkSubmitInfo submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
 				submit.commandBufferCount = 1;
@@ -780,6 +826,7 @@ namespace imgui_app
 					const unsigned char pixel[4] = { 0, 0, 0, 255 };
 					_black = create_texture(1, 1, render::Format::RGBA, false, false, pixel, 0);
 				}
+				const unsigned int round = std::exchange(repeated_images, 0u);
 				VkDescriptorImageInfo infos[render::shader_images]{};
 				VkWriteDescriptorSet writes[render::shader_images]{};
 				for (int i = 0; i < render::shader_images; i++)
@@ -797,7 +844,7 @@ namespace imgui_app
 							view = black->second.view;
 					if (!view)
 						return false;
-					infos[i] = { _sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+					infos[i] = { round >> i & 1 ? _round_sampler : _sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 					writes[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
 					writes[i].dstSet = set;
 					writes[i].dstBinding = (uint32_t)i;
@@ -2014,7 +2061,9 @@ namespace imgui_app
 			VkQueue _queue = VK_NULL_HANDLE;
 			uint32_t _family = 0, _api_version = VK_API_VERSION_1_0;
 			VkCommandPool _once_pool = VK_NULL_HANDLE;
-			VkSampler _sampler = VK_NULL_HANDLE;
+			VkSampler _sampler = VK_NULL_HANDLE, _round_sampler = VK_NULL_HANDLE;	// which ends at the edges, or goes round
+			float _time_unit = 0.0f;					// nanoseconds of a tick of the card; 0: it does not tell the time
+			uint64_t _time_mask = ~0ull;
 			VkDescriptorSetLayout _set_layout = VK_NULL_HANDLE;	// the textures of the shaders
 			VkDescriptorSetLayout _storage_layout = VK_NULL_HANDLE;	// the buffers of the compute shaders
 			std::vector<Pass> _passes;
@@ -2118,7 +2167,7 @@ namespace imgui_app
 				const VulkanBackend::Effect* e = (const VulkanBackend::Effect*)shader;
 				if (!_valid || !e)
 					return;
-				Pass* const slot = _b.begin_pass(images, count);
+				Pass* const slot = _b.begin_pass(images, count, _spent);
 				if (!slot)
 					return;
 				const VkCommandBuffer c = slot->command;
@@ -2159,7 +2208,7 @@ namespace imgui_app
 					return;
 				if (shadow && (shadow->size < 1 || !make_light_frame(shadow->size) || !_b.mesh_pipeline(*e, _light.pass, 1, Look::Shadow)))
 					shadow = nullptr;
-				Pass* const slot = _b.begin_pass(images, count);
+				Pass* const slot = _b.begin_pass(images, count, _spent);
 				if (!slot)
 					return;
 				if (!_b.bind_light(*slot, shadow ? _light.depth.view : VK_NULL_HANDLE, shadow))
@@ -2297,12 +2346,14 @@ namespace imgui_app
 				return true;
 			}
 
+			float milliseconds() const override { return *_spent; }
 			ImTextureID texture() const override { return (ImTextureID)_image.set; }
 			// Vulkan rows start at the top
 			ImVec2 uv0() const override { return ImVec2(0.0f, 0.0f); }
 			ImVec2 uv1() const override { return ImVec2(1.0f, 1.0f); }
 
 			float clear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+			std::shared_ptr<float> _spent = std::make_shared<float>(0.0f);	// shared with the pictures being drawn
 
 		private:
 			// Copies the picture into `out`, `pixel` bytes per pixel, rows from the top

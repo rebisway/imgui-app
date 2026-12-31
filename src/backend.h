@@ -31,6 +31,7 @@ namespace imgui_app
 		// Diagnostics; set by run() before anything else
 		std::function<void(const std::string&)> log;
 		std::string shader_cache;					// see render::set_shader_cache()
+		unsigned int repeated_images = 0;			// see render::repeat_images(); 0 again once they are used
 
 		// GLFW hints to give before the creation of any window
 		virtual void window_hints() = 0;

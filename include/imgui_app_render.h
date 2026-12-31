@@ -51,6 +51,8 @@ namespace imgui_app::render
 	using Shader = std::uintptr_t;
 	constexpr int shader_params = 32;				// floats: param[8]
 	constexpr int shader_images = 4;
+	// Which images of the next shade() or draw_meshes() go round past their edges instead of ending there: bit i for image i
+	void repeat_images(unsigned int mask);
 	// Returns 0 and the log of the compiler in `error` on failure
 	Shader create_shader(const std::string& source, std::string* error = nullptr);
 	void destroy_shader(Shader shader);
@@ -152,6 +154,8 @@ namespace imgui_app::render
 		virtual ImTextureID texture() const = 0;
 		virtual ImVec2 uv0() const = 0;
 		virtual ImVec2 uv1() const = 0;
+		// Time the graphics card spent on its last picture which is over, by shade() or draw_meshes(); 0 when it is not known (OpenGL)
+		virtual float milliseconds() const { return 0.0f; }
 	};
 	// `floating`: 16-bit floats instead of bytes, for the values a shader keeps from a picture to the next; such a target
 	// is written by shade() only and read by read_floats()

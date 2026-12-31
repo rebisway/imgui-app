@@ -225,6 +225,12 @@ namespace imgui_app
 
 		void set_shader_cache(const std::string& folder) { g_shader_cache = folder; }
 
+		void repeat_images(unsigned int mask)
+		{
+			if (g_backend)
+				g_backend->repeated_images = mask;
+		}
+
 		void destroy_shader(Shader shader)
 		{
 			if (g_backend && shader)

@@ -194,15 +194,24 @@ namespace imgui_app
 			}
 			bool valid() const override { return _valid; }
 
+			static inline unsigned int* repeat_mask = nullptr;		// Backend::repeated_images
+
 			// Gives the program its textures; `bound` receives the ones the units had
 			static void bind_images(unsigned program, const ImTextureID* images, int count, GLint* bound)
 			{
+				const unsigned int round = repeat_mask ? std::exchange(*repeat_mask, 0u) : 0u;
 				// from the last unit down, which leaves the first one active
 				for (int i = render::shader_images - 1; i >= 0; i--)
 				{
 					ext.ActiveTexture(TEXTURE0 + i);
 					glGetIntegerv(TEXTURE_BINDING_2D, &bound[i]);
 					glBindTexture(GL_TEXTURE_2D, i < count ? id_of(images[i]) : 0);
+					if (i < count && images[i])
+					{
+						const GLint wrap = round >> i & 1 ? GL_REPEAT : GL_CLAMP_TO_EDGE;
+						glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
+						glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
+					}
 					const std::string name = "image" + std::to_string(i);
 					ext.Uniform1i(ext.GetUniformLocation(program, name.c_str()), i);
 				}
@@ -680,6 +689,7 @@ namespace imgui_app
 
 			std::unique_ptr<render::Target> create_target(int width, int height, bool floating) override
 			{
+				GLTarget::repeat_mask = &repeated_images;
 				return std::make_unique<GLTarget>(width, height, floating);
 			}
 
