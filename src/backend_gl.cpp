@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstring>
 #include <unordered_set>
+#include <utility>
 
 // Constants above OpenGL 1.1 (the headers of Windows stop there)
 #ifndef APIENTRY
