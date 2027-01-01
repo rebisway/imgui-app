@@ -200,8 +200,8 @@ One command per line, `#` starts a comment. The script is played one action per 
 |---|---|
 | `wait N` | N idle frames. |
 | `move X Y` | Mouse to (X, Y). |
-| `click X Y [count]` / `rclick X Y` | Left / right click. |
-| `drag X1 Y1 X2 Y2` | Left drag. |
+| `click X Y [count] [mods]` / `rclick X Y [mods]` | Left / right click. |
+| `drag X1 Y1 X2 Y2 [mods]` | Left drag. (`mods`: `ctrl`, `shift`, `alt`). |
 | `type TEXT` | Text input (UTF-8). |
 | `key NAME [ctrl] [shift] [alt]` | Key press: `a`-`z`, `0`-`9`, `f1`-`f12`, `enter`, `backspace`, `delete`, `tab`, `escape`, arrows, `home`, `end`, `pageup`, `pagedown`, `space`, `minus`, `equal`, `kpadd`, `kpsub`. |
 | `wheel DY` | Mouse wheel. |
@@ -209,5 +209,7 @@ One command per line, `#` starts a comment. The script is played one action per 
 | `log TEXT` | Prints TEXT. |
 | `quit` | Ends the loop. |
 | anything else | `Application::command`; a quoted word (`"a b"`) keeps its spaces. |
+
+`Application::command_pending` has the command run again at the next frame; `Application::command_error` gives the reason of a failure, printed with the line number.
 
 When the script ends the loop stops. Coordinates are window pixels.

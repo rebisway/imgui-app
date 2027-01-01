@@ -454,6 +454,8 @@ namespace imgui_app
 			{
 				bridge.screenshot = [&window](const std::string& p) { window.screenshot(p); };
 				bridge.application = [&app](const std::vector<std::string>& a) { return app->command(a); };
+				bridge.pending = [&app]() { return app->command_pending(); };
+				bridge.error = [&app]() { return app->command_error(); };
 				if (!bridge.load(config.script))
 				{
 					log("script not found: " + config.script);

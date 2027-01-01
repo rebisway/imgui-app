@@ -150,6 +150,10 @@ namespace imgui_app
 		virtual void closing() {}
 		// A command of a test script that the library does not know; false when the application does not know it either.
 		virtual bool command(const std::vector<std::string>& args) { (void)args; return false; }
+		// True when the last command waits for something: the test script runs it again at the next frame
+		virtual bool command_pending() const { return false; }
+		// Why the last command failed, empty when it did not; reading it clears it
+		virtual std::string command_error() { return {}; }
 	};
 
 	using Factory = std::function<std::unique_ptr<Application>(Window&)>;

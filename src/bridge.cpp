@@ -73,6 +73,17 @@ static std::vector<std::string> words(const std::string& s)
 	return w;
 }
 
+// Keys held around a mouse action, from the words `ctrl`, `shift` and `alt` of its line
+static std::vector<ImGuiKey> modifiers_of(const std::vector<std::string>& words)
+{
+	std::vector<ImGuiKey> mods;
+	for (const std::string& w : words)
+		if (w == "ctrl") mods.push_back(ImGuiMod_Ctrl);
+		else if (w == "shift") mods.push_back(ImGuiMod_Shift);
+		else if (w == "alt") mods.push_back(ImGuiMod_Alt);
+	return mods;
+}
+
 // Reads a script: one command per line. Each command becomes one or more actions, played one per frame so that ImGui sees the
 // input events in order (a click needs a frame for the press and another for the release).
 bool Bridge::load(const std::string& path)
@@ -85,8 +96,10 @@ bool Bridge::load(const std::string& path)
 	std::string text = buffer.str();
 	if (text.compare(0, 3, "\xEF\xBB\xBF") == 0)				// BOM
 		text.erase(0, 3);
+	int number = 0;											// line of the script, for the failures
 	for (std::string line : lines_of(text))
 	{
+		number++;
 		while (!line.empty() && (line.back() == ' ' || line.back() == '\r'))
 			line.pop_back();
 		if (line.empty() || line[0] == '#')
@@ -95,6 +108,12 @@ bool Bridge::load(const std::string& path)
 		const std::string cmd = line.substr(0, sp), rest = sp == std::string::npos ? "" : line.substr(sp + 1);
 		const std::vector<std::string> w = words(rest);
 		auto num = [&](size_t i) { return i < w.size() ? (float)std::atof(w[i].c_str()) : 0.0f; };
+		// Modifiers are pressed and released in frames of their own, around the mouse action
+		const std::vector<ImGuiKey> mods = cmd == "click" || cmd == "rclick" || cmd == "drag" ? modifiers_of(w) : std::vector<ImGuiKey>();
+		auto hold = [&](bool down) {
+			if (!mods.empty())
+				_actions.push_back({ [mods, down](ImGuiIO& io) { for (ImGuiKey m : mods) io.AddKeyEvent(m, down); }, nullptr });
+		};
 
 		// An action with neither function is an idle frame: the interface reacts to the previous input
 		if (cmd == "wait")
@@ -109,27 +128,33 @@ bool Bridge::load(const std::string& path)
 		else if (cmd == "click")
 		{
 			const float x = num(0), y = num(1);
-			const int count = w.size() > 2 ? std::atoi(w[2].c_str()) : 1;
+			const int count = w.size() > 2 && std::isdigit((unsigned char)w[2][0]) ? std::atoi(w[2].c_str()) : 1;
+			hold(true);
 			for (int k = 0; k < count; k++)
 			{
 				_actions.push_back({ [this, x, y](ImGuiIO& io) { _mouse_scripted = true; _mouse_x = x; _mouse_y = y; io.AddMousePosEvent(x, y); io.AddMouseButtonEvent(0, true); }, nullptr });
 				_actions.push_back({ [](ImGuiIO& io) { io.AddMouseButtonEvent(0, false); }, nullptr });
 			}
+			hold(false);
 			_actions.push_back({ nullptr, nullptr });
 		}
 		else if (cmd == "rclick")
 		{
 			const float x = num(0), y = num(1);
+			hold(true);
 			_actions.push_back({ [this, x, y](ImGuiIO& io) { _mouse_scripted = true; _mouse_x = x; _mouse_y = y; io.AddMousePosEvent(x, y); io.AddMouseButtonEvent(1, true); }, nullptr });
 			_actions.push_back({ [](ImGuiIO& io) { io.AddMouseButtonEvent(1, false); }, nullptr });
+			hold(false);
 			_actions.push_back({ nullptr, nullptr });
 		}
 		else if (cmd == "drag")
 		{
 			const float x1 = num(0), y1 = num(1), x2 = num(2), y2 = num(3);
+			hold(true);
 			_actions.push_back({ [this, x1, y1](ImGuiIO& io) { _mouse_scripted = true; _mouse_x = x1; _mouse_y = y1; io.AddMousePosEvent(x1, y1); io.AddMouseButtonEvent(0, true); }, nullptr });
 			_actions.push_back({ [this, x2, y2](ImGuiIO& io) { _mouse_x = x2; _mouse_y = y2; io.AddMousePosEvent(x2, y2); }, nullptr });
 			_actions.push_back({ [](ImGuiIO& io) { io.AddMouseButtonEvent(0, false); }, nullptr });
+			hold(false);
 			_actions.push_back({ nullptr, nullptr });
 		}
 		else if (cmd == "type")
@@ -195,11 +220,24 @@ bool Bridge::load(const std::string& path)
 					i = j;
 				}
 			}
-			_actions.push_back({ [this, args](ImGuiIO&) { if (application && !application(args)) printf("unknown command: %s\n", args[0].c_str()); }, nullptr });
+			_actions.push_back({ [this, args, number](ImGuiIO&) { run_command(args, number); }, nullptr });
 		}
 	}
 	_started = true;
 	return true;
+}
+
+void Bridge::run_command(const std::vector<std::string>& args, int line)
+{
+	if (!application)
+		return;
+	if (!application(args))
+		printf("line %d: unknown command: %s\n", line, args[0].c_str());
+	else if (pending && pending())
+		_actions.push_front({ [this, args, line](ImGuiIO&) { run_command(args, line); }, nullptr });
+	else if (const std::string reason = error ? error() : std::string(); !reason.empty())
+		printf("line %d: %s\n", line, reason.c_str());
+	fflush(stdout);
 }
 
 // Before the frame: takes the next action and injects its input events

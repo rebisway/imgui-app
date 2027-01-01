@@ -2,8 +2,8 @@
 
 // imgui-app - test bridge: drives the running application from a script, like a user (mouse, keys, screenshots)
 // Script: one command per line, '#' starts a comment.
-//   wait N | move X Y | click X Y [count] | rclick X Y | drag X1 Y1 X2 Y2 | type TEXT | key NAME [ctrl] [shift] [alt] | wheel DY
-//   shot FILE.png | log TEXT | quit
+//   wait N | move X Y | click X Y [count] [mods] | rclick X Y [mods] | drag X1 Y1 X2 Y2 [mods] | type TEXT | key NAME [ctrl] [shift] [alt] | wheel DY
+//   shot FILE.png | log TEXT | quit          (mods: ctrl shift alt)
 // Any other command goes to the application (Application::command); a quoted word ("a b") keeps its spaces.
 
 #pragma once
@@ -26,6 +26,10 @@ public:
 	// Set by the loop: takes a screenshot; runs the commands the library does not know (false = unknown)
 	std::function<void(const std::string&)> screenshot;
 	std::function<bool(const std::vector<std::string>&)> application;
+	// True when the last command has to be run again at the next frame
+	std::function<bool()> pending;
+	// Reason of the failure of the last command, empty if none
+	std::function<std::string()> error;
 
 	bool load(const std::string& path);
 	// Before ImGui::NewFrame, after the platform backend read the real mouse
@@ -41,6 +45,9 @@ private:
 		std::function<void(ImGuiIO&)> pre;
 		std::function<void()> post;
 	};
+	// Runs a command of the application, and queues it again while it is pending
+	void run_command(const std::vector<std::string>& args, int line);
+
 	std::deque<Action> _actions;
 	Action _current;
 	bool _started = false;

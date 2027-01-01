@@ -200,8 +200,8 @@ Une commande par ligne, `#` commence un commentaire. Le script est joué à rais
 |---|---|
 | `wait N` | N images sans action. |
 | `move X Y` | Souris en (X, Y). |
-| `click X Y [n]` / `rclick X Y` | Clic gauche / droit. |
-| `drag X1 Y1 X2 Y2` | Glisser (bouton gauche). |
+| `click X Y [n] [mods]` / `rclick X Y [mods]` | Clic gauche / droit. |
+| `drag X1 Y1 X2 Y2 [mods]` | Glisser (bouton gauche). `mods` : `ctrl`, `shift`, `alt`. |
 | `type TEXTE` | Saisie de texte (UTF-8). |
 | `key NOM [ctrl] [shift] [alt]` | Touche : `a`-`z`, `0`-`9`, `f1`-`f12`, `enter`, `backspace`, `delete`, `tab`, `escape`, flèches, `home`, `end`, `pageup`, `pagedown`, `space`, `minus`, `equal`, `kpadd`, `kpsub`. |
 | `wheel DY` | Molette. |
@@ -209,5 +209,7 @@ Une commande par ligne, `#` commence un commentaire. Le script est joué à rais
 | `log TEXTE` | Affiche TEXTE. |
 | `quit` | Termine la boucle. |
 | autre | `Application::command` ; un mot entre guillemets (`"a b"`) garde ses espaces. |
+
+`Application::command_pending` fait rejouer la commande à l’image suivante ; `Application::command_error` donne la raison d’un échec, affichée avec le numéro de ligne.
 
 À la fin du script la boucle s'arrête. Coordonnées en pixels de la fenêtre.
